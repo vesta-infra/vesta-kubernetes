@@ -33,6 +33,7 @@ const DNS_PROVIDERS: {
   value: string
   label: string
   fields: { key: string; label: string; placeholder?: string; secret?: boolean }[]
+  note?: string
 }[] = [
   { value: 'cloudflare', label: 'Cloudflare', fields: [{ key: 'apiToken', label: 'API token', placeholder: 'Zone:DNS:Edit scoped token', secret: true }] },
   {
@@ -48,6 +49,14 @@ const DNS_PROVIDERS: {
       { key: 'project', label: 'Project ID', placeholder: 'my-gcp-project' },
       { key: 'serviceAccountJson', label: 'Service account JSON', secret: true },
     ],
+  },
+  {
+    value: 'cpanel', label: 'cPanel', fields: [
+      { key: 'cpanelUrl', label: 'cPanel URL', placeholder: 'https://cpanel.example.com:2083' },
+      { key: 'username', label: 'cPanel username', placeholder: 'the account that owns the domain' },
+      { key: 'apiToken', label: 'API token', placeholder: 'cPanel → Security → Manage API Tokens', secret: true },
+    ],
+    note: 'Uses the cPanel account’s DNS zone editor. The token needs access to the domains you issue for.',
   },
 ]
 
@@ -259,6 +268,16 @@ function ProviderForm({ existing, onClose, onSaved }: {
   const kindDef = PROVIDER_KINDS.find(k => k.value === kind)!
   const dnsDef = DNS_PROVIDERS.find(d => d.value === dnsProvider)
 
+  // cert-manager reaches cPanel through a separate webhook. Asked only once cPanel is
+  // picked, so the form can say it is missing before the user types a token in.
+  const cpanelStatus = useQuery({
+    queryKey: ['ssl-providers', 'status'],
+    queryFn: api.getCertManagerStatus,
+    enabled: dnsProvider === 'cpanel',
+    retry: false,
+  })
+  const cpanelMissing = dnsProvider === 'cpanel' && cpanelStatus.data?.cpanelWebhook?.installed === false
+
   const save = useMutation({
     mutationFn: (input: SSLProviderInput) =>
       existing ? api.updateSSLProvider(existing.name, input) : api.createSSLProvider(input),
@@ -427,6 +446,21 @@ function ProviderForm({ existing, onClose, onSaved }: {
             </div>
           )}
 
+          {dnsDef?.note && <p className="text-[11px] text-text-tertiary -mt-2">{dnsDef.note}</p>}
+
+          {cpanelMissing && (
+            <div className="rounded-lg border border-status-pending/40 bg-status-pending-bg p-3 space-y-2">
+              <p className="text-xs text-text-primary">The cPanel DNS webhook isn’t running in this cluster.</p>
+              <p className="text-[11px] text-text-secondary">
+                cert-manager can’t edit cPanel DNS by itself. Enable the webhook in the Vesta chart, then come back:
+              </p>
+              <pre className="text-[11px] font-mono bg-surface-1 border border-border rounded p-2 overflow-x-auto">
+{`helm upgrade vesta <chart> --reuse-values \\
+  --set certManager.cpanelWebhook.enabled=true`}
+              </pre>
+            </div>
+          )}
+
           {dnsDef && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {dnsDef.fields.map(f => (
@@ -470,7 +504,7 @@ function ProviderForm({ existing, onClose, onSaved }: {
       )}
 
       <div className="flex gap-2">
-        <button type="submit" disabled={save.isPending} className="btn-primary text-xs">
+        <button type="submit" disabled={save.isPending || cpanelMissing} className="btn-primary text-xs">
           {save.isPending ? 'Saving…' : existing ? 'Save changes' : 'Add provider'}
         </button>
         <button type="button" onClick={onClose} className="btn-ghost text-xs">Cancel</button>

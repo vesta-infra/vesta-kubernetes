@@ -38,10 +38,53 @@ func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 		return
 	}
 
+	// The cPanel webhook is optional and installed separately from cert-manager, so the
+	// form needs to know whether picking cPanel can work before the user fills it in.
+	cpanelGroup, _ := h.CertProvider.CPanelWebhookGroup()
+
 	c.JSON(http.StatusOK, gin.H{
 		"installed": true,
 		"namespace": h.CertProvider.Namespace(),
+		"cpanelWebhook": gin.H{
+			"installed": cpanelGroup != "",
+			"groupName": cpanelGroup,
+		},
 	})
+}
+
+// resolveCPanelGroup fills dnsConfig.groupName for a cPanel provider with the group the
+// installed webhook serves. An issuer naming a group nobody serves never solves a
+// challenge, and cert-manager reports that in terms that say nothing about cPanel, so
+// creating one is refused here with the fix instead. Reports false after writing the
+// error response.
+func (h *Handler) resolveCPanelGroup(c *gin.Context, spec *services.ProviderSpec) bool {
+	if spec.DNSProvider != services.DNSCPanel {
+		return true
+	}
+	if spec.DNSConfig == nil {
+		spec.DNSConfig = map[string]string{}
+	}
+	// An explicit group is for a webhook that discovery cannot see from here; trust it.
+	if g := strings.TrimSpace(spec.DNSConfig["groupName"]); g != "" {
+		spec.DNSConfig["groupName"] = g
+		return true
+	}
+	group, err := h.CertProvider.CPanelWebhookGroup()
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, models.ErrorResponse{Code: 503, Message: "cannot check for the cPanel webhook: " + err.Error()})
+		return false
+	}
+	if group == "" {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{
+			Code: 400,
+			Message: "the cPanel DNS webhook is not running in this cluster. cert-manager needs it to " +
+				"create DNS records in cPanel: enable certManager.cpanelWebhook in the Vesta Helm chart, " +
+				"or install github.com/jamesorlakin/cert-manager-cpanel-dns-webhook",
+		})
+		return false
+	}
+	spec.DNSConfig["groupName"] = group
+	return true
 }
 
 // ListSSLProviders returns every ClusterIssuer in the cluster, flagging the ones Vesta
@@ -84,6 +127,9 @@ func (h *Handler) CreateSSLProvider(c *gin.Context) {
 	}
 	if err := services.ValidateSpec(spec); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
+	}
+	if !h.resolveCPanelGroup(c, &spec) {
 		return
 	}
 
@@ -132,6 +178,9 @@ func (h *Handler) UpdateSSLProvider(c *gin.Context) {
 	spec.Name = name
 	if err := services.ValidateSpec(spec); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
+	}
+	if !h.resolveCPanelGroup(c, &spec) {
 		return
 	}
 

@@ -1,0 +1,305 @@
+{{- $wh := dig "cpanelWebhook" dict .Values.certManager }}
+{{- if (dig "enabled" false $wh) }}
+{{- /*
+The cert-manager DNS-01 webhook for cPanel (github.com/jamesorlakin/cert-manager-cpanel-dns-webhook,
+Apache-2.0), ported from its own chart. cert-manager has no cPanel solver, so issuers
+created in Settings -> SSL Certificates with the cPanel DNS provider send their challenges
+here, and the webhook creates the TXT records through the cPanel UAPI.
+
+It runs next to cert-manager because that is where Vesta writes provider credentials.
+Unlike the upstream chart, it may read Secrets in that namespace only, not cluster-wide.
+Needs cert-manager installed first: the serving certificate is issued by cert-manager.
+*/}}
+{{- $ns := .Values.certManager.namespace | default "cert-manager" }}
+{{- $name := printf "%s-cpanel-webhook" (include "vesta.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $group := required "certManager.cpanelWebhook.groupName is required" $wh.groupName }}
+{{- $cmSA := $wh.certManagerServiceAccount | default "cert-manager" }}
+{{- $tls := printf "%s-tls" $name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cpanel-webhook
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cpanel-webhook
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "vesta.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: cpanel-webhook
+  template:
+    metadata:
+      labels:
+        {{- include "vesta.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: cpanel-webhook
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: webhook
+          image: "{{ $wh.image.repository }}:{{ $wh.image.tag }}"
+          imagePullPolicy: {{ $wh.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - --tls-cert-file=/tls/tls.crt
+            - --tls-private-key-file=/tls/tls.key
+          env:
+            # Must equal the APIService group below and the groupName in every issuer that
+            # uses this webhook. Vesta reads it back from API discovery when it creates one.
+            - name: GROUP_NAME
+              value: {{ $group | quote }}
+          ports:
+            - name: https
+              containerPort: 443
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /healthz
+              port: https
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /healthz
+              port: https
+          volumeMounts:
+            - name: certs
+              mountPath: /tls
+              readOnly: true
+          {{- with $wh.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: certs
+          secret:
+            secretName: {{ $tls }}
+      {{- with $wh.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $wh.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cpanel-webhook
+spec:
+  type: ClusterIP
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+  selector:
+    {{- include "vesta.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: cpanel-webhook
+---
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.{{ $group }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cpanel-webhook
+  annotations:
+    cert-manager.io/inject-ca-from: "{{ $ns }}/{{ $tls }}"
+spec:
+  group: {{ $group }}
+  groupPriorityMinimum: 1000
+  versionPriority: 15
+  service:
+    name: {{ $name }}
+    namespace: {{ $ns }}
+  version: v1alpha1
+---
+# Serving certificate: a self-signed root, a CA issuer from it, and the webhook's cert.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-selfsign
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $name }}-ca
+  duration: 43800h # 5y
+  issuerRef:
+    name: {{ $name }}-selfsign
+  commonName: "ca.cpanel-webhook.cert-manager"
+  isCA: true
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ $name }}-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $tls }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+spec:
+  secretName: {{ $tls }}
+  duration: 8760h # 1y
+  issuerRef:
+    name: {{ $name }}-ca
+  dnsNames:
+    - {{ $name }}
+    - {{ $name }}.{{ $ns }}
+    - {{ $name }}.{{ $ns }}.svc
+---
+# The apiserver's request-header CA, which an aggregated API server must read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}:webhook-authentication-reader
+  namespace: kube-system
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}:auth-delegator
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+# cert-manager calls the webhook by creating objects in its group.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}:domain-solver
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: ["*"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}:domain-solver
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}:domain-solver
+subjects:
+  - kind: ServiceAccount
+    name: {{ $cmSA }}
+    namespace: {{ $ns }}
+---
+# The cPanel credentials Vesta writes (vesta-ssl-<provider>) live in cert-manager's
+# namespace, so reading Secrets there is all the webhook needs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}:secret-reader
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}:secret-reader
+  namespace: {{ $ns }}
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}:secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+---
+# API Priority and Fairness, which the embedded apiserver library watches.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}:flowcontrol-solver
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["flowcontrol.apiserver.k8s.io"]
+    resources: ["prioritylevelconfigurations", "flowschemas"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}:flowcontrol-solver
+  labels:
+    {{- include "vesta.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}:flowcontrol-solver
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $ns }}
+{{- end }}

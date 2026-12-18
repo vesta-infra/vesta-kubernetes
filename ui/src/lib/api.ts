@@ -1277,7 +1277,12 @@ export const api = {
 
   // SSL certificate providers (cert-manager ClusterIssuers)
   getCertManagerStatus: () =>
-    request<{ installed: boolean; namespace: string }>('/settings/ssl-providers/status'),
+    request<{
+      installed: boolean
+      namespace: string
+      // The optional cert-manager webhook cPanel DNS-01 needs; absent when cert-manager is not installed.
+      cpanelWebhook?: { installed: boolean; groupName: string }
+    }>('/settings/ssl-providers/status'),
 
   // The dashboard's own hostname and certificate
   getUIDomain: () =>

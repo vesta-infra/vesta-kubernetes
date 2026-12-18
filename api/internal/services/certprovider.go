@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -69,7 +70,16 @@ const (
 	DNSRoute53      = "route53"
 	DNSDigitalOcean = "digitalocean"
 	DNSCloudDNS     = "clouddns"
+	// DNSCPanel solves through the cert-manager cPanel webhook
+	// (github.com/jamesorlakin/cert-manager-cpanel-dns-webhook). cert-manager has no
+	// cPanel support of its own; the webhook must be running in the cluster, either from
+	// the Vesta chart (certManager.cpanelWebhook.enabled) or installed separately.
+	DNSCPanel = "cpanel"
 )
+
+// CPanelSolverName is the solver name the cPanel webhook registers. It is fixed in the
+// webhook's code, so it is not configurable here either.
+const CPanelSolverName = "cpanel-solver"
 
 // ProviderSpec is the API-facing description of an SSL provider, before it becomes a
 // ClusterIssuer. Credentials are write-only: they are accepted here and never returned.
@@ -194,6 +204,7 @@ func validateDNSProvider(spec ProviderSpec) error {
 		DNSRoute53:      {"secretAccessKey"},
 		DNSDigitalOcean: {"token"},
 		DNSCloudDNS:     {"serviceAccountJson"},
+		DNSCPanel:       {"apiToken"},
 	}
 	keys, ok := required[spec.DNSProvider]
 	if !ok {
@@ -215,8 +226,40 @@ func validateDNSProvider(spec ProviderSpec) error {
 	if spec.DNSProvider == DNSCloudDNS && spec.DNSConfig["project"] == "" {
 		return fmt.Errorf("dnsConfig.project is required for clouddns")
 	}
+	if spec.DNSProvider == DNSCPanel {
+		if err := validateCPanelURL(spec.DNSConfig["cpanelUrl"]); err != nil {
+			return err
+		}
+		if strings.TrimSpace(spec.DNSConfig["username"]) == "" {
+			return fmt.Errorf("dnsConfig.username is required for cpanel: it is the cPanel account the API token belongs to")
+		}
+	}
 	return nil
 }
+
+// validateCPanelURL accepts the base URL of a cPanel account, such as
+// https://cpanel.example.com or https://server.example.com:2083. The webhook appends
+// /execute/DNS/... to it, so a path would produce URLs cPanel does not serve.
+func validateCPanelURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fmt.Errorf("dnsConfig.cpanelUrl is required for cpanel")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("dnsConfig.cpanelUrl must be a URL such as https://cpanel.example.com:2083")
+	}
+	if p := strings.TrimRight(u.Path, "/"); p != "" || u.RawQuery != "" {
+		return fmt.Errorf("dnsConfig.cpanelUrl must be the server address only, without a path")
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("dnsConfig.cpanelUrl must use https: the API token is sent with every request")
+	}
+	return nil
+}
+
+// cpanelBaseURL is the form the webhook expects: no trailing slash.
+func cpanelBaseURL(raw string) string { return strings.TrimRight(strings.TrimSpace(raw), "/") }
 
 // BuildClusterIssuer renders the ClusterIssuer object for a provider. Secret references
 // point at names this service writes via SaveCredentials.
@@ -326,6 +369,18 @@ func (s *CertProviderService) buildSolver(spec ProviderSpec) map[string]interfac
 				"name": secretName, "key": "service-account.json",
 			},
 		}
+	case DNSCPanel:
+		// The webhook reads the Secret itself, by "namespace/name", and expects the keys
+		// username and apiToken in it. The group must be the one the installed webhook
+		// serves; the handler resolves it into dnsConfig.groupName before building.
+		dns01["webhook"] = map[string]interface{}{
+			"groupName":  spec.DNSConfig["groupName"],
+			"solverName": CPanelSolverName,
+			"config": map[string]interface{}{
+				"cpanelUrl": cpanelBaseURL(spec.DNSConfig["cpanelUrl"]),
+				"secretRef": s.namespace + "/" + secretName,
+			},
+		}
 	}
 
 	solver["dns01"] = dns01
@@ -345,6 +400,7 @@ var credentialKeys = map[string]map[string]string{
 	DNSRoute53:      {"secretAccessKey": "secret-access-key"},
 	DNSDigitalOcean: {"token": "access-token"},
 	DNSCloudDNS:     {"serviceAccountJson": "service-account.json"},
+	DNSCPanel:       {"apiToken": "apiToken"},
 }
 
 // SaveCredentials writes the provider's secret material into cert-manager's namespace.
@@ -359,6 +415,13 @@ func (s *CertProviderService) SaveCredentials(ctx context.Context, spec Provider
 	for field, value := range spec.DNSCredentials {
 		if key, ok := credentialKeys[spec.DNSProvider][field]; ok && value != "" {
 			data[key] = value
+		}
+	}
+	// The cPanel webhook takes the account name from the Secret, not from the issuer,
+	// so the username is stored next to the token even though it is not secret.
+	if spec.DNSProvider == DNSCPanel {
+		if u := strings.TrimSpace(spec.DNSConfig["username"]); u != "" {
+			data["username"] = u
 		}
 	}
 
@@ -524,6 +587,13 @@ func solverSummary(acme map[string]interface{}) (solver, dnsProvider, ingressCla
 			dnsProvider = k
 			break
 		}
+		// A webhook solver is named after what it talks to, so the list shows "cpanel"
+		// and the edit form preselects it, rather than the generic "webhook".
+		if wh, ok := dns01["webhook"].(map[string]interface{}); ok {
+			if name, _ := wh["solverName"].(string); name == CPanelSolverName {
+				dnsProvider = DNSCPanel
+			}
+		}
 		return "DNS-01", dnsProvider, "", zones
 	}
 	return "", "", "", zones
@@ -547,4 +617,34 @@ func isDNSName(s string) bool {
 		}
 	}
 	return true
+}
+
+// CPanelWebhookGroup finds the API group the cPanel webhook is serving, by looking for
+// its solver resource in API discovery. The group is chosen at install time and an
+// issuer naming any other group fails with an error that does not mention cPanel, so
+// it is read from the cluster rather than assumed. Returns "" when the webhook is not
+// installed or not yet available.
+func (s *CertProviderService) CPanelWebhookGroup() (string, error) {
+	if s.clientset == nil {
+		return "", nil
+	}
+	_, lists, err := s.clientset.Discovery().ServerGroupsAndResources()
+	// Discovery fails partially whenever any aggregated API is down (metrics-server is
+	// the usual one). What did come back is still good, so only give up if nothing did.
+	if err != nil && len(lists) == 0 {
+		return "", err
+	}
+	for _, list := range lists {
+		if list == nil {
+			continue
+		}
+		for _, r := range list.APIResources {
+			if r.Name == CPanelSolverName {
+				if i := strings.Index(list.GroupVersion, "/"); i > 0 {
+					return list.GroupVersion[:i], nil
+				}
+			}
+		}
+	}
+	return "", nil
 }

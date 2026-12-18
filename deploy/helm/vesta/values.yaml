@@ -128,6 +128,31 @@ certManager:
   # credential written anywhere else is simply not found, and the issuer sits Pending.
   namespace: cert-manager
 
+  # -- DNS-01 for domains whose DNS is hosted in cPanel. cert-manager has no cPanel
+  # solver of its own; this installs the community webhook
+  # (github.com/jamesorlakin/cert-manager-cpanel-dns-webhook) next to cert-manager, after
+  # which "DNS-01 — cPanel" works in Settings -> SSL Certificates. Requires cert-manager.
+  cpanelWebhook:
+    enabled: false
+    # -- API group the webhook serves. Any domain-style name works; Vesta reads it back
+    # from the cluster when creating an issuer. Changing it after issuers exist breaks
+    # them until each one is saved again from Settings.
+    groupName: cpanel.acme.getvesta.sh
+    # -- ServiceAccount of the cert-manager controller, which calls the webhook.
+    certManagerServiceAccount: cert-manager
+    image:
+      repository: docker.io/jamesorlakin/cert-manager-cpanel-dns-webhook
+      tag: v0.3.0
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+    nodeSelector: {}
+    tolerations: []
+
 # -- Vesta platform configuration (creates VestaConfig CRD)
 config:
   domain: apps.getvesta.sh
