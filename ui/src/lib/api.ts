@@ -1281,8 +1281,20 @@ export const api = {
       installed: boolean
       namespace: string
       // The optional cert-manager webhook cPanel DNS-01 needs; absent when cert-manager is not installed.
-      cpanelWebhook?: { installed: boolean; groupName: string }
+      cpanelWebhook?: {
+        installed: boolean
+        groupName: string
+        installing: boolean
+        canInstall: boolean
+        cannotInstallReason?: string
+        lastError?: string
+      }
     }>('/settings/ssl-providers/status'),
+  // Re-runs helm at the installed version with certManager.cpanelWebhook.enabled=true.
+  installCPanelWebhook: (reauthGrant: string) =>
+    request<{ status: string; job?: string }>('/settings/ssl-providers/cpanel-webhook', {
+      method: 'POST', reauthGrant,
+    }),
 
   // The dashboard's own hostname and certificate
   getUIDomain: () =>

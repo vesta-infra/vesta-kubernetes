@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { SSLProvider, SSLProviderInput } from '../lib/api'
 import RevealableInput from './RevealableInput'
+import ReauthPrompt from './ReauthPrompt'
 
 /**
  * Provider kinds, as a table rather than a switch, so adding a CA is one row.
@@ -265,6 +266,10 @@ function ProviderForm({ existing, onClose, onSaved }: {
   const [dnsZones, setDnsZones] = useState((existing?.dnsZones || []).join(', '))
   const [caSecretName, setCaSecretName] = useState('')
 
+  // Set once an install was started from this form: helm finishing and the webhook
+  // answering are a few seconds apart, and the form keeps waiting across that gap.
+  const [awaitingWebhook, setAwaitingWebhook] = useState(false)
+
   const kindDef = PROVIDER_KINDS.find(k => k.value === kind)!
   const dnsDef = DNS_PROVIDERS.find(d => d.value === dnsProvider)
 
@@ -275,6 +280,13 @@ function ProviderForm({ existing, onClose, onSaved }: {
     queryFn: api.getCertManagerStatus,
     enabled: dnsProvider === 'cpanel',
     retry: false,
+    // While helm runs, and until the webhook shows up or the attempt fails, look again
+    // every few seconds so the form unlocks on its own.
+    refetchInterval: q => {
+      const wh = q.state.data?.cpanelWebhook
+      if (!wh || wh.installed) return false
+      return wh.installing || (awaitingWebhook && !wh.lastError) ? 5000 : false
+    },
   })
   const cpanelMissing = dnsProvider === 'cpanel' && cpanelStatus.data?.cpanelWebhook?.installed === false
 
@@ -286,6 +298,9 @@ function ProviderForm({ existing, onClose, onSaved }: {
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
+    // Only this form's own submit saves. A submit bubbling up from something rendered
+    // inside it must not save a half-filled provider.
+    if (e.target !== e.currentTarget) return
 
     const dnsConfig: Record<string, string> = {}
     const dnsCredentials: Record<string, string> = {}
@@ -448,17 +463,12 @@ function ProviderForm({ existing, onClose, onSaved }: {
 
           {dnsDef?.note && <p className="text-[11px] text-text-tertiary -mt-2">{dnsDef.note}</p>}
 
-          {cpanelMissing && (
-            <div className="rounded-lg border border-status-pending/40 bg-status-pending-bg p-3 space-y-2">
-              <p className="text-xs text-text-primary">The cPanel DNS webhook isn’t running in this cluster.</p>
-              <p className="text-[11px] text-text-secondary">
-                cert-manager can’t edit cPanel DNS by itself. Enable the webhook in the Vesta chart, then come back:
-              </p>
-              <pre className="text-[11px] font-mono bg-surface-1 border border-border rounded p-2 overflow-x-auto">
-{`helm upgrade vesta <chart> --reuse-values \\
-  --set certManager.cpanelWebhook.enabled=true`}
-              </pre>
-            </div>
+          {cpanelMissing && cpanelStatus.data?.cpanelWebhook && (
+            <CPanelWebhookMissing
+              status={cpanelStatus.data.cpanelWebhook}
+              waiting={awaitingWebhook}
+              onStarted={() => { setAwaitingWebhook(true); cpanelStatus.refetch() }}
+            />
           )}
 
           {dnsDef && (
@@ -510,5 +520,78 @@ function ProviderForm({ existing, onClose, onSaved }: {
         <button type="button" onClick={onClose} className="btn-ghost text-xs">Cancel</button>
       </div>
     </form>
+  )
+}
+
+/**
+ * Shown when cPanel is picked but its webhook is not running. Offers to install it by
+ * re-running helm at the current version, or, where Vesta cannot run helm itself, the
+ * command to run instead.
+ */
+function CPanelWebhookMissing({ status, waiting, onStarted }: {
+  status: { installing: boolean; canInstall: boolean; cannotInstallReason?: string; lastError?: string }
+  waiting: boolean
+  onStarted: () => void
+}) {
+  const [confirming, setConfirming] = useState(false)
+  const { data: mfa } = useQuery({ queryKey: ['mfaStatus'], queryFn: () => api.mfaStatus(), enabled: confirming })
+
+  const install = useMutation({
+    mutationFn: (grantId: string) => api.installCPanelWebhook(grantId),
+    onSuccess: () => { setConfirming(false); onStarted() },
+    onError: () => setConfirming(false),
+  })
+
+  if (status.installing || (waiting && !status.lastError)) {
+    return (
+      <div className="rounded-lg border border-border bg-surface-1 p-3 space-y-1" role="status">
+        <p className="text-xs text-text-primary">Installing the cPanel DNS webhook…</p>
+        <p className="text-[11px] text-text-tertiary">
+          This usually takes a minute or two. The form unlocks when it’s running; progress is also under Settings → Updates.
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="rounded-lg border border-status-pending/40 bg-status-pending-bg p-3 space-y-2">
+      <p className="text-xs text-text-primary">The cPanel DNS webhook isn’t running in this cluster.</p>
+      <p className="text-[11px] text-text-secondary">
+        cert-manager can’t edit cPanel DNS by itself. It needs a small webhook running next to it.
+      </p>
+      {status.lastError && (
+        <p className="text-[11px] text-status-failed">The last install attempt failed: {status.lastError}</p>
+      )}
+
+      {status.canInstall ? (
+        <>
+          {!confirming && (
+            <button type="button" onClick={() => setConfirming(true)} className="btn-outline text-xs">
+              Install cPanel webhook
+            </button>
+          )}
+          {confirming && (
+            <ReauthPrompt
+              action="Installing the cPanel DNS webhook. Vesta re-runs helm at the version you already have, with the webhook turned on. Nothing else changes and nothing restarts."
+              hasPasskey={(mfa?.methods ?? []).includes('webauthn')}
+              onConfirmed={(grantId) => install.mutate(grantId)}
+              onCancel={() => setConfirming(false)}
+              nested
+            />
+          )}
+          {install.isError && <p className="text-[11px] text-status-failed">{(install.error as Error).message}</p>}
+        </>
+      ) : (
+        <>
+          {status.cannotInstallReason && (
+            <p className="text-[11px] text-text-tertiary">Vesta can’t install it from here: {status.cannotInstallReason}. Run this instead, then come back:</p>
+          )}
+          <pre className="text-[11px] font-mono bg-surface-1 border border-border rounded p-2 overflow-x-auto">
+{`helm upgrade vesta <chart> --reuse-values \\
+  --set certManager.cpanelWebhook.enabled=true`}
+          </pre>
+        </>
+      )}
+    </div>
   )
 }

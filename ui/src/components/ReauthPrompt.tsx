@@ -9,6 +9,12 @@ type Props = {
   hasPasskey: boolean
   onConfirmed: (grantId: string) => void
   onCancel: () => void
+  /**
+   * Set when the prompt sits inside another <form>. HTML has no nested forms: the inner
+   * one's submit button submits natively and reloads the page before the password is
+   * sent. Nested, the field and button are wired by hand instead.
+   */
+  nested?: boolean
 }
 
 /**
@@ -20,15 +26,18 @@ type Props = {
  *
  * The grant it returns is single-use and expires in five minutes.
  */
-export default function ReauthPrompt({ action, hasPasskey, onConfirmed, onCancel }: Props) {
+export default function ReauthPrompt({ action, hasPasskey, onConfirmed, onCancel, nested = false }: Props) {
   const passkeyUsable = hasPasskey && isWebAuthnAvailable()
   const [mode, setMode] = useState<'passkey' | 'password'>(passkeyUsable ? 'passkey' : 'password')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
-  const withPassword = async (e: React.FormEvent) => {
+  const withPassword = async (e: React.SyntheticEvent) => {
     e.preventDefault()
+    // Keep a nested prompt's Enter or click from reaching the surrounding form's handlers.
+    e.stopPropagation()
+    if (!password || loading) return
     setError(''); setLoading(true)
     try {
       const grant = await api.reauthPassword(password)
@@ -67,20 +76,38 @@ export default function ReauthPrompt({ action, hasPasskey, onConfirmed, onCancel
           {loading ? 'Waiting for passkey...' : 'Use passkey'}
         </button>
       ) : (
-        <form onSubmit={withPassword} className="space-y-2">
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Your password"
-            autoFocus
-            autoComplete="current-password"
-            className="input-field text-sm"
-          />
-          <button type="submit" disabled={loading || !password} className="btn-primary text-xs w-full">
-            {loading ? 'Confirming...' : 'Confirm'}
-          </button>
-        </form>
+        nested ? (
+          <div className="space-y-2">
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') withPassword(e) }}
+              placeholder="Your password"
+              autoFocus
+              autoComplete="current-password"
+              className="input-field text-sm"
+            />
+            <button type="button" onClick={withPassword} disabled={loading || !password} className="btn-primary text-xs w-full">
+              {loading ? 'Confirming...' : 'Confirm'}
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={withPassword} className="space-y-2">
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Your password"
+              autoFocus
+              autoComplete="current-password"
+              className="input-field text-sm"
+            />
+            <button type="submit" disabled={loading || !password} className="btn-primary text-xs w-full">
+              {loading ? 'Confirming...' : 'Confirm'}
+            </button>
+          </form>
+        )
       )}
 
       {error && <p className="text-status-failed text-xs">{error}</p>}

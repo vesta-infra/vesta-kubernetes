@@ -516,6 +516,7 @@ func main() {
 		auth.POST("/settings/ssl-providers", middleware.RequireRole("admin"), h.CreateSSLProvider)
 		auth.PUT("/settings/ssl-providers/default", middleware.RequireRole("admin"), h.SetDefaultSSLProvider)
 		auth.GET("/settings/ssl-providers/status", middleware.RequireRole("admin"), h.GetCertManagerStatus)
+		auth.POST("/settings/ssl-providers/cpanel-webhook", middleware.RequireRole("admin"), h.InstallCPanelWebhook)
 		auth.PUT("/settings/ssl-providers/:name", middleware.RequireRole("admin"), h.UpdateSSLProvider)
 		auth.DELETE("/settings/ssl-providers/:name", middleware.RequireRole("admin"), h.DeleteSSLProvider)
 

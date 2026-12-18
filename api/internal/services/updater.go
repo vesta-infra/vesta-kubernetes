@@ -31,6 +31,14 @@ type UpdateRequest struct {
 	Version     string
 	Namespace   string
 	TriggeredBy string
+
+	// Purpose names a run that changes configuration rather than the version, such as
+	// "cpanel-webhook". It becomes the Job name prefix so the history says what ran.
+	Purpose string
+	// Set holds chart values to set on top of the current ones, as key=value. Only ever
+	// filled from constants in this codebase: taking them from a request would let any
+	// admin session reconfigure the chart, which is the cluster-admin path in a new hat.
+	Set []string
 }
 
 // Updater runs `helm upgrade` in a Job.
@@ -73,6 +81,9 @@ func (u *Updater) Start(ctx context.Context, req UpdateRequest) (string, error) 
 	}
 
 	jobName := fmt.Sprintf("vesta-upgrade-%s-%d", strings.ReplaceAll(req.Version, ".", "-"), time.Now().Unix())
+	if req.Purpose != "" {
+		jobName = fmt.Sprintf("vesta-%s-%d", req.Purpose, time.Now().Unix())
+	}
 
 	if _, err := u.DB.CreateUpdateRecord(ctx, u.FromVersion, req.Version, jobName, req.TriggeredBy); err != nil {
 		return "", fmt.Errorf("recording upgrade: %w", err)
@@ -96,16 +107,21 @@ func (u *Updater) buildJob(jobName string, req UpdateRequest) *batchv1.Job {
 	// --reset-then-reuse-values, not --reuse-values: the latter carries the old values
 	// forward wholesale and silently drops new chart defaults, which is how an upgrade
 	// ends up running new images against last release's configuration.
+	var sets strings.Builder
+	for _, kv := range req.Set {
+		fmt.Fprintf(&sets, "  --set %s \\\n", shellQuote(kv))
+	}
+
 	script := fmt.Sprintf(`set -eu
 echo "Upgrading %s to %s..."
 helm upgrade %s %s \
   --version %s \
   --namespace %s \
   --reset-then-reuse-values \
-  --wait \
+%s  --wait \
   --timeout 15m
 echo "Upgrade complete."`,
-		releaseName(), req.Version, releaseName(), chartRef, req.Version, req.Namespace)
+		releaseName(), req.Version, releaseName(), chartRef, req.Version, req.Namespace, sets.String())
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -217,4 +233,21 @@ func (u *Updater) ReconcileOnStartup(ctx context.Context, namespace string) {
 	// Still going: pick the watch back up in this process.
 	log.Printf("resuming watch on in-flight upgrade job %s", running.JobName)
 	go u.watch(running.JobName, namespace)
+}
+
+// shellQuote wraps s in single quotes for sh. Values here come from constants, but
+// quoting anyway means a later caller cannot turn a value into a command by accident.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+// SelfUpdateAvailable reports whether this install can run helm from inside the
+// cluster. The chart creates the upgrader's ServiceAccount only when selfUpdate is on,
+// so its presence is the setting, read from the cluster rather than assumed.
+func (u *Updater) SelfUpdateAvailable(ctx context.Context, namespace string) bool {
+	if u.Clientset == nil {
+		return false
+	}
+	_, err := u.Clientset.CoreV1().ServiceAccounts(namespace).Get(ctx, releaseName()+"-upgrader", metav1.GetOptions{})
+	return err == nil
 }

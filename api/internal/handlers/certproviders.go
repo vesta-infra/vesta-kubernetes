@@ -15,7 +15,12 @@ import (
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
 	"kubernetes.getvesta.sh/api/internal/services"
+	"kubernetes.getvesta.sh/api/internal/version"
 )
+
+// cpanelWebhookPurpose prefixes the helm Job that installs the cPanel webhook, which is
+// also how a running one is recognised in the update history.
+const cpanelWebhookPurpose = "cpanel-webhook"
 
 // vestaConfigName is the singleton cluster-scoped VestaConfig the Helm chart creates.
 const vestaConfigName = "vesta"
@@ -41,15 +46,121 @@ func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 	// The cPanel webhook is optional and installed separately from cert-manager, so the
 	// form needs to know whether picking cPanel can work before the user fills it in.
 	cpanelGroup, _ := h.CertProvider.CPanelWebhookGroup()
+	canInstall, reason := h.canInstallCPanelWebhook(ctx)
 
 	c.JSON(http.StatusOK, gin.H{
 		"installed": true,
 		"namespace": h.CertProvider.Namespace(),
 		"cpanelWebhook": gin.H{
-			"installed": cpanelGroup != "",
-			"groupName": cpanelGroup,
+			"installed":  cpanelGroup != "",
+			"groupName":  cpanelGroup,
+			"installing": cpanelGroup == "" && h.cpanelWebhookInstalling(ctx),
+			// The last install attempt's failure, so the form can stop waiting and say why.
+			"lastError":  h.cpanelWebhookLastError(ctx, cpanelGroup),
+			"canInstall": canInstall,
+			// Why the button is not offered, so the form can show the helm command instead.
+			"cannotInstallReason": reason,
 		},
 	})
+}
+
+// canInstallCPanelWebhook reports whether the in-cluster helm Job can turn the webhook
+// on. It re-applies the chart at the running version, so it needs the upgrader that
+// selfUpdate provides and a version that names a published chart.
+func (h *Handler) canInstallCPanelWebhook(ctx context.Context) (bool, string) {
+	if h.Updater == nil || !h.Updater.SelfUpdateAvailable(ctx, ReleaseNamespace()) {
+		return false, "self-update is turned off for this installation, so Vesta cannot run helm itself"
+	}
+	if !semverPattern.MatchString(version.Version) {
+		return false, "this is a development build (" + version.Version + "), which has no published chart to re-apply"
+	}
+	return true, ""
+}
+
+// cpanelWebhookInstalling reports whether the install Job is still running.
+func (h *Handler) cpanelWebhookInstalling(ctx context.Context) bool {
+	if h.DB == nil {
+		return false
+	}
+	running, err := h.DB.RunningUpdate(ctx)
+	return err == nil && running != nil && strings.HasPrefix(running.JobName, "vesta-"+cpanelWebhookPurpose+"-")
+}
+
+// cpanelWebhookLastError returns why the most recent install Job failed, or "" if it did
+// not, has not run, or the webhook is running anyway.
+func (h *Handler) cpanelWebhookLastError(ctx context.Context, group string) string {
+	if h.DB == nil || group != "" {
+		return ""
+	}
+	history, err := h.DB.ListUpdateHistory(ctx, 10)
+	if err != nil {
+		return ""
+	}
+	for _, r := range history {
+		if !strings.HasPrefix(r.JobName, "vesta-"+cpanelWebhookPurpose+"-") {
+			continue
+		}
+		if r.Status == "failed" {
+			if r.Message == "" {
+				return "the install job failed; its log is under Settings → Updates"
+			}
+			return r.Message
+		}
+		return ""
+	}
+	return ""
+}
+
+// InstallCPanelWebhook turns on certManager.cpanelWebhook by re-running helm at the
+// version already installed, with that one value added. It goes through helm rather
+// than creating the objects directly so the release stays the source of truth: the next
+// upgrade keeps the webhook instead of deleting objects helm never knew about.
+func (h *Handler) InstallCPanelWebhook(c *gin.Context) {
+	ctx := c.Request.Context()
+
+	if _, err := h.K8s.GetClusterResource(ctx, k8s.CRDGVR, services.ClusterIssuerCRD); err != nil {
+		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: "cert-manager is not installed; the webhook's certificate is issued by it, so install cert-manager first"})
+		return
+	}
+	if group, _ := h.CertProvider.CPanelWebhookGroup(); group != "" {
+		c.JSON(http.StatusOK, gin.H{"status": "installed", "groupName": group})
+		return
+	}
+	if ok, reason := h.canInstallCPanelWebhook(ctx); !ok {
+		c.JSON(http.StatusConflict, models.ErrorResponse{
+			Code:    409,
+			Message: reason,
+			Details: "helm upgrade <release> <chart> --reuse-values --set certManager.cpanelWebhook.enabled=true",
+		})
+		return
+	}
+
+	// Runs helm with the upgrader's cluster-wide rights, the same as an upgrade, so it
+	// costs the same fresh proof of identity.
+	userID := c.GetString("userId")
+	if !h.requireReauth(c, userID) {
+		return
+	}
+
+	jobName, err := h.Updater.Start(ctx, services.UpdateRequest{
+		Version:     version.Version,
+		Namespace:   ReleaseNamespace(),
+		TriggeredBy: userID,
+		Purpose:     cpanelWebhookPurpose,
+		Set:         []string{"certManager.cpanelWebhook.enabled=true"},
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "already running") {
+			status = http.StatusConflict
+		}
+		c.JSON(status, models.ErrorResponse{Code: status, Message: err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusAccepted, gin.H{"status": "started", "job": jobName})
+	h.auditLog(c, "ssl_cpanel_webhook_install", "system", jobName, "cpanel webhook", "", "",
+		map[string]interface{}{"version": version.Version, "job": jobName})
 }
 
 // resolveCPanelGroup fills dnsConfig.groupName for a cPanel provider with the group the

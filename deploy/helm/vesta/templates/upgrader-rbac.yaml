@@ -83,6 +83,15 @@ rules:
   - apiGroups: ["kubernetes.getvesta.sh"]
     resources: ["vestasecrets"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # The optional cPanel DNS webhook (certManager.cpanelWebhook) is an aggregated API
+  # server: the chart registers an APIService for it and has cert-manager issue its
+  # serving certificate. Without these, turning it on from Settings fails mid-upgrade.
+  - apiGroups: ["apiregistration.k8s.io"]
+    resources: ["apiservices"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["issuers", "certificates"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Re-applying the chart re-applies the platform's own RBAC. delete is required because
   # the CRD hook's ClusterRole is recreated on every upgrade under before-hook-creation.
   - apiGroups: ["rbac.authorization.k8s.io"]
