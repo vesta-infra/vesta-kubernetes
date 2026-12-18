@@ -101,9 +101,9 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
               {canEdit && (
                 <>
                   <button onClick={() => move(i, -1)} disabled={i === 0}
-                    className="text-xs text-text-tertiary hover:text-accent disabled:opacity-30">↑</button>
+                    className="text-xs text-text-tertiary hover:text-text-primary disabled:opacity-30">↑</button>
                   <button onClick={() => move(i, 1)} disabled={i === attached.length - 1}
-                    className="text-xs text-text-tertiary hover:text-accent disabled:opacity-30">↓</button>
+                    className="text-xs text-text-tertiary hover:text-text-primary disabled:opacity-30">↓</button>
                   <button
                     onClick={() => { setAttached(attached.filter(n => n !== name)); setInherited(false); setDirty(true) }}
                     className="text-xs text-text-tertiary hover:text-status-failed px-1">&times;</button>
@@ -158,7 +158,7 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
             // inherits the app's middlewares, empty applies none.
             <button
               onClick={() => save.mutate({ middlewares: [], inherit: true })}
-              className="text-[10px] text-text-tertiary hover:text-accent ml-auto"
+              className="text-[10px] text-text-tertiary hover:text-text-primary ml-auto"
             >
               Reset to app default
             </button>

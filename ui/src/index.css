@@ -4,227 +4,292 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ------------------------------------------------------------------ tokens
+   PRD §2.1. Tailwind tokens (tailwind.config.js) carry the same values; these
+   variables exist for the few places that need raw CSS (charts, xterm, SVG). */
+:root {
+  color-scheme: dark;
+  --canvas: #000000;
+  --sidebar: #080808;
+  --panel: #0d0d0d;
+  --raised: #141414;
+  --hover: #1a1a1a;
+  --border: #242424;
+  --control-edge: #666666;
+  --text: #fafafa;
+  --secondary: #a3a3a3;
+  --muted: #858585;
+  --accent: #ff9500;
+  --accent-hover: #ffaa33;
+  --on-accent: #000000;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --info: #60a5fa;
+  --focus: #ff9500;
+  --radius-panel: 12px;
+  --radius-control: 8px;
+  --radius-badge: 6px;
+  --gap: 16px;
+}
+
 @layer base {
-  /* Tells the browser to draw its own widgets (unchecked checkboxes, select
-     popups, scrollbars, date pickers) in dark form instead of light-on-dark. */
   html {
     color-scheme: dark;
+    background: #000000;
   }
 
   body {
-    @apply bg-surface-0 text-text-primary antialiased;
-    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    @apply bg-surface-0 text-text-primary font-sans text-body antialiased;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: 'ss01' on;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-style: normal;
   }
 
   ::selection {
-    @apply bg-accent/25 text-accent-glow;
+    background: rgba(255, 149, 0, 0.28);
+    color: #fafafa;
   }
 
   ::-webkit-scrollbar {
-    @apply w-[5px] h-[5px];
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-track {
-    @apply bg-transparent;
+    background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    @apply bg-border-hover/70 rounded-full hover:bg-border-strong;
+    background: #242424;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3a3a3a;
+    background-clip: padding-box;
+  }
+  * {
+    scrollbar-color: #242424 transparent;
   }
 
   input, select, textarea {
-    @apply bg-surface-1 border-border text-text-primary placeholder:text-text-tertiary;
+    @apply bg-surface-2 border-border-strong text-text-primary placeholder:text-text-tertiary;
   }
   input:focus, select:focus, textarea:focus {
-    @apply border-accent/40 ring-2 ring-accent/10 outline-none;
+    @apply outline-none border-accent;
+    box-shadow: 0 0 0 1px #ff9500;
   }
 
-  /* Checkboxes, radios, and range thumbs follow the brand instead of the OS blue. */
   input[type='checkbox'],
   input[type='radio'],
   input[type='range'],
   progress {
-    accent-color: #f59e0b;
+    accent-color: #ff9500;
   }
   input[type='checkbox'],
   input[type='radio'] {
     @apply cursor-pointer;
   }
 
-  /* Replace the OS dropdown arrow with one drawn in our own ink. */
   select {
     -webkit-appearance: none;
     appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b6577' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23858585' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
-    background-position: right 0.6rem center;
-    background-size: 0.85rem;
+    background-position: right 0.625rem center;
+    background-size: 0.875rem;
     padding-right: 2rem;
   }
   select:hover {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2398a2b3' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   }
   select option {
-    @apply bg-surface-2 text-text-primary;
+    @apply bg-surface-3 text-text-primary;
   }
 
-  /* Keyboard focus stays visible on non-input controls too. */
+  /* 2px amber ring with a 2px black offset, on keyboard focus only. */
   :focus-visible {
-    @apply outline-none ring-2 ring-accent/30 ring-offset-2 ring-offset-surface-0;
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: none;
+  }
+
+  code, kbd, samp, pre {
+    @apply font-mono;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
 @layer components {
-  /* Elevation is carried by a hairline ring + a deep shadow, not by a lighter fill,
-     so cards stay dark against the near-black canvas. */
+  /* ---- surfaces. Flat fill + 1px hairline. No blur, no shadow. */
   .card {
-    @apply bg-surface-2/70 border border-border/80 rounded-xl shadow-card shadow-ring-subtle backdrop-blur-md;
+    @apply bg-surface-2 border border-border rounded-panel;
   }
   .card-hover {
-    @apply card transition-all duration-300 ease-out
-           hover:border-border-hover hover:shadow-card-hover hover:bg-surface-3/60;
+    @apply card transition-colors hover:border-border-hover hover:bg-surface-3;
   }
-  /* A larger container that groups content; flatter than a card so nested cards read. */
   .panel {
-    @apply bg-surface-1/60 border border-border/70 rounded-2xl backdrop-blur-md;
+    @apply bg-surface-2 border border-border rounded-panel;
   }
   .panel-header {
-    @apply flex items-center justify-between px-5 py-4 border-b border-border/60;
+    @apply flex items-center justify-between gap-3 min-h-[56px] px-5 py-3 border-b border-border;
+  }
+  .raised {
+    @apply bg-surface-3 border border-border rounded-panel;
+  }
+
+  /* ---- buttons. 36px controls; one amber primary per surface. */
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 h-9 px-3.5 rounded-control text-body font-medium
+           whitespace-nowrap select-none transition-colors
+           disabled:opacity-50 disabled:cursor-not-allowed;
   }
   .btn-primary {
-    @apply px-5 py-2.5 bg-gradient-to-b from-accent to-accent-dim text-surface-0 rounded-lg text-sm font-semibold
-           transition-all duration-200 hover:shadow-glow hover:from-accent-glow hover:to-accent
-           disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:shadow-none
-           active:scale-[0.98];
+    @apply btn bg-accent text-on-accent font-semibold hover:bg-accent-hover
+           disabled:hover:bg-accent;
   }
-  .btn-ghost {
-    @apply px-4 py-2.5 text-sm text-text-secondary rounded-lg border border-transparent
-           transition-all duration-200 hover:text-text-primary hover:bg-surface-3 hover:border-border;
+  .btn-secondary {
+    @apply btn bg-surface-3 text-text-primary border border-border hover:bg-surface-4 hover:border-border-hover;
   }
   .btn-outline {
-    @apply px-3.5 py-2 text-[13px] font-medium text-text-secondary rounded-lg border border-border
-           bg-surface-2/60 transition-all duration-200
-           hover:text-text-primary hover:border-border-hover hover:bg-surface-3;
+    @apply btn-secondary;
   }
+  .btn-ghost {
+    @apply btn text-text-secondary hover:text-text-primary hover:bg-surface-4;
+  }
+  .btn-danger {
+    @apply btn bg-surface-3 text-status-failed border border-border hover:bg-status-failed-bg hover:border-status-failed/40;
+  }
+  .btn-icon {
+    @apply inline-flex items-center justify-center w-9 h-9 rounded-control text-text-secondary
+           border border-border bg-surface-2 transition-colors hover:text-text-primary hover:bg-surface-4
+           disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-sm {
+    @apply h-8 px-2.5 text-meta;
+  }
+
+  /* ---- form controls */
   .input-field {
-    @apply w-full px-3.5 py-2.5 bg-surface-1 border border-border rounded-lg text-sm
-           transition-all duration-200 focus:border-accent/40 focus:ring-2 focus:ring-accent/10 outline-none
-           shadow-inner-glow;
+    @apply w-full h-9 px-3 bg-surface-2 border border-border-strong rounded-control text-body text-text-primary
+           placeholder:text-text-tertiary transition-colors outline-none
+           hover:border-[#7a7a7a]
+           focus:border-accent;
+  }
+  textarea.input-field {
+    @apply h-auto py-2 leading-5;
   }
   .label {
-    @apply block text-[11px] font-semibold text-text-secondary uppercase tracking-[0.08em] mb-2;
+    @apply block text-meta font-medium text-text-secondary mb-1.5;
   }
+  .hint {
+    @apply text-meta text-text-tertiary;
+  }
+
+  /* ---- type */
   .page-title {
-    @apply text-2xl font-display italic text-text-primary;
+    @apply text-page-title text-text-primary;
   }
   .section-title {
-    @apply text-[11px] font-bold text-text-secondary uppercase tracking-[0.1em];
+    @apply text-section text-text-primary;
   }
-  .status-badge {
-    @apply text-[11px] font-mono font-medium px-2.5 py-1 rounded-md inline-flex items-center gap-1.5;
-  }
-  /* Small neutral metadata pill. */
-  .chip {
-    @apply text-[10px] font-mono text-text-tertiary bg-surface-3/70 border border-border/60
-           px-1.5 py-0.5 rounded inline-flex items-center gap-1;
+  .eyebrow {
+    @apply text-meta font-medium text-text-tertiary;
   }
   .kpi-label {
-    @apply text-[10px] font-mono text-text-tertiary uppercase tracking-[0.16em];
+    @apply text-meta font-medium text-text-secondary;
   }
-  /* Stat-tile value: proportional figures, sans -- never the display serif. */
   .kpi-value {
-    @apply text-[34px] leading-none font-semibold tracking-[-0.02em] text-text-primary;
+    @apply text-metric text-text-primary tabular-nums;
   }
-  /* Meter track is a step of the surface ramp; the fill carries the state. */
+  .mono {
+    @apply font-mono text-tech;
+  }
+
+  /* ---- badges */
+  .status-badge {
+    @apply inline-flex items-center gap-1.5 h-6 px-2 rounded-badge text-meta font-medium whitespace-nowrap;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 h-5 px-1.5 rounded-badge font-mono text-[12px] leading-4
+           text-text-secondary bg-surface-3 border border-border;
+  }
+
+  /* ---- tables */
+  .data-table {
+    @apply w-full text-left border-collapse;
+  }
+  .data-table thead th {
+    @apply h-10 px-4 bg-surface-3 text-meta font-medium text-text-secondary border-b border-border whitespace-nowrap align-middle;
+  }
+  .data-table tbody td {
+    @apply h-12 px-4 py-2.5 text-body border-b border-border align-middle;
+  }
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .data-table tbody tr {
+    @apply transition-colors;
+  }
+  .data-table-hover tbody tr:hover {
+    @apply bg-surface-3;
+  }
+
+  /* ---- meters */
   .meter-track {
-    @apply h-1.5 w-full rounded-full bg-surface-4/80 overflow-hidden;
+    @apply h-1.5 w-full rounded-full bg-surface-5 overflow-hidden;
   }
   .meter-fill {
-    @apply h-full rounded-full transition-[width] duration-700 ease-out;
+    @apply h-full rounded-full transition-[width] duration-300 ease-out;
+  }
+
+  /* ---- links */
+  .link {
+    @apply text-text-primary underline decoration-border-strong underline-offset-4 hover:decoration-accent transition-colors;
+  }
+  .link-muted {
+    @apply text-text-secondary hover:text-text-primary transition-colors;
+  }
+
+  .divider {
+    @apply border-t border-border;
+  }
+
+  .skeleton {
+    @apply bg-surface-4 rounded animate-pulse;
   }
 }
 
 @layer utilities {
-  /* Horizontal tab bars scroll on narrow screens; the bar itself needn't show. */
   .scrollbar-none {
     scrollbar-width: none;
   }
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
-  .noise-bg {
-    position: relative;
-  }
-  .noise-bg::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    opacity: 0.03;
-    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-    background-repeat: repeat;
-    background-size: 256px 256px;
-    pointer-events: none;
-    z-index: 0;
-  }
-  .noise-bg > * {
-    position: relative;
-    z-index: 1;
-  }
-
-  .dot-grid {
-    background-image: radial-gradient(circle, rgba(245, 158, 11, 0.06) 1px, transparent 1px);
-    background-size: 24px 24px;
-  }
-
-  /* Faint neutral grid that fades out downward -- reads as depth, not decoration. */
-  .grid-fade {
-    background-image:
-      linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
-    background-size: 56px 56px;
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.9), transparent 70%);
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.9), transparent 70%);
-  }
-
-  .gradient-border {
-    position: relative;
-  }
-  .gradient-border::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), transparent 40%, transparent 60%, rgba(245, 158, 11, 0.1));
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-  }
-
-  /* 1px highlight along the top edge -- the light-from-above cue that makes a dark
-     card read as a raised surface. */
-  .top-sheen {
-    position: relative;
-  }
-  .top-sheen::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 12%;
-    right: 12%;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.10), transparent);
-    pointer-events: none;
-  }
-
-  .text-gradient {
-    background: linear-gradient(135deg, #f59e0b, #fbbf24, #f59e0b);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+  /* Retired decorative utilities. Kept as no-ops so unconverted markup can't
+     reintroduce glows, noise, grids or gradient text. */
+  .noise-bg, .dot-grid, .grid-fade, .gradient-border, .top-sheen {
+    position: relative;
+  }
+  .text-gradient {
+    color: inherit;
   }
 }

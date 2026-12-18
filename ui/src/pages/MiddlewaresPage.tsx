@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type Middleware, type MiddlewareType, type MiddlewarePayload } from '../lib/api'
+import { Button, PageHeader } from '../components/ui'
 
 // Each type's form is described as data rather than as nine bespoke components. The fields
 // are few and regular, and a table keeps the Traefik field names visible -- which matters
@@ -136,22 +137,11 @@ export default function MiddlewaresPage() {
       {/* Layout already renders the page title, so this row carries the count and the
           action only -- the explanation lives in the empty state, where someone who has
           not met the feature is the one reading. */}
-      <div className="flex items-center justify-between gap-4">
-        <p className="text-sm text-text-secondary">
-          {middlewares.length} middleware{middlewares.length !== 1 ? 's' : ''}
-        </p>
-        <button
-          onClick={() => { setCreating(true); setEditing(null) }}
-          className="btn-primary whitespace-nowrap"
-        >
-          <span className="flex items-center gap-2">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            New Middleware
-          </span>
-        </button>
-      </div>
+      <PageHeader
+        title={<>Middlewares {!isLoading && <span className="text-text-tertiary font-normal tabular-nums">{middlewares.length}</span>}</>}
+        meta="Reusable ingress policy, attached per app environment."
+        actions={<Button variant="primary" icon="plus" onClick={() => { setCreating(true); setEditing(null) }}>New middleware</Button>}
+      />
 
       {isLoading && <p className="text-sm text-text-tertiary">Loading…</p>}
 
@@ -194,7 +184,7 @@ export default function MiddlewaresPage() {
                 )}
               </div>
               <div className="flex gap-2 shrink-0">
-                <button onClick={() => { setEditing(mw); setCreating(false) }} className="text-xs text-accent hover:text-accent-glow">
+                <button onClick={() => { setEditing(mw); setCreating(false) }} className="text-xs text-text-primary hover:underline underline-offset-4">
                   Edit
                 </button>
                 <button
@@ -461,7 +451,7 @@ function FieldInput({ field, value, onChange }: { field: FieldSpec; value: any; 
             >&times;</button>
           </div>
         ))}
-        <button onClick={() => onChange({ ...(value ?? {}), '': '' })} className="text-xs text-accent hover:text-accent-glow">
+        <button onClick={() => onChange({ ...(value ?? {}), '': '' })} className="text-xs text-text-primary hover:underline underline-offset-4">
           + Add
         </button>
       </div>
@@ -507,7 +497,7 @@ function BasicAuthUsers({ value, existingUsernames, onChange }: {
         <button
           type="button"
           onClick={() => onChange([...users, { username: '', password: '' }])}
-          className="text-xs text-accent hover:text-accent-glow"
+          className="text-xs text-text-primary hover:underline underline-offset-4"
         >
           + Add user
         </button>

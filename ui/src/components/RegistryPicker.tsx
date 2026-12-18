@@ -161,24 +161,25 @@ function RegistryHint({
   if (!secretName) return null
 
   if (isLoading) {
-    return <p className="text-[11px] text-text-quaternary mt-1">Loading {noun}…</p>
+    return <p className="text-meta text-text-tertiary mt-1.5">Loading {noun}…</p>
   }
   if (error) {
     return (
-      <p className="text-[11px] text-status-degraded mt-1">
-        Could not list {noun}: {error.message}. You can still type a value.
+      <p className="text-meta text-status-degraded mt-1.5" role="status">
+        Couldn’t load {noun}. Enter {noun === 'tags' ? 'an image tag' : 'a value'} manually.
+        <span className="block text-text-tertiary break-words">{error.message}</span>
       </p>
     )
   }
   if (count === 0) {
     return (
-      <p className="text-[11px] text-text-quaternary mt-1">
+      <p className="text-meta text-text-tertiary mt-1.5">
         No {noun} visible through this credential. You can still type a value.
       </p>
     )
   }
   return (
-    <p className="text-[11px] text-text-quaternary mt-1">
+    <p className="text-meta text-text-tertiary mt-1.5">
       {count} {noun} available — start typing to filter.
     </p>
   )

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { Spinner } from './ui'
 
 /**
  * Sets the hostname and certificate the dashboard itself is served on.
@@ -176,6 +177,3 @@ export default function UIDomainSettings() {
   )
 }
 
-function Spinner() {
-  return <div className="flex justify-center py-6"><div className="w-5 h-5 border-2 border-accent/30 border-t-accent rounded-full animate-spin" /></div>
-}

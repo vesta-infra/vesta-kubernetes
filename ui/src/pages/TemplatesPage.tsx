@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
+import { PageHeader } from '../components/ui'
 
 const CATEGORIES = [
   { key: '', label: 'All' },
@@ -24,28 +25,31 @@ export default function TemplatesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-text-secondary">One-click deploys for databases, caches, and tooling.</p>
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+      <PageHeader
+        title="Templates"
+        meta="One-click deploys for databases, caches and tooling."
+        actions={
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search templates..."
-            className="input-field text-xs w-48"
+            placeholder="Search templates"
+            aria-label="Search templates"
+            className="input-field w-56"
           />
-        </div>
-      </div>
+        }
+      />
 
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         {CATEGORIES.map((cat) => (
           <button
             key={cat.key}
             onClick={() => setCategory(cat.key)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-colors ${
-              category === cat.key
-                ? 'bg-accent/10 text-accent border border-accent/20'
-                : 'bg-surface-1 text-text-tertiary border border-border hover:text-text-secondary'
-            }`}
+            aria-pressed={category === cat.key}
+            className={`h-8 px-3 rounded-control text-meta font-medium transition-colors ${
+ category === cat.key
+ ? 'bg-surface-4 text-text-primary border border-border-hover'
+ : 'bg-surface-2 text-text-secondary border border-border hover:text-text-primary'
+ }`}
           >
             {cat.label}
           </button>
@@ -54,7 +58,7 @@ export default function TemplatesPage() {
 
       {isLoading && (
         <div className="flex items-center justify-center py-12">
-          <svg className="w-5 h-5 animate-spin text-accent" fill="none" viewBox="0 0 24 24">
+          <svg className="w-5 h-5 animate-spin text-text-primary" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
@@ -68,25 +72,24 @@ export default function TemplatesPage() {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {templates?.items?.map((tmpl: any, i: number) => {
+        {templates?.items?.map((tmpl: any) => {
           // tag is optional -- joining it unconditionally rendered "postgres:16:".
           const ref = [tmpl.image, tmpl.tag].filter(Boolean).join(':')
           return (
             <div
               key={tmpl.id}
-              className="card-hover top-sheen p-5 h-full flex flex-col group animate-slide-up"
-              style={{ animationDelay: `${i * 0.04}s` }}
+              className="card-hover p-5 h-full flex flex-col group"
             >
               <div className="flex items-start gap-3">
-                <div className="w-9 h-9 rounded-lg bg-surface-3 border border-border/80 flex items-center justify-center shrink-0 text-sm group-hover:border-accent/25 group-hover:bg-accent/[0.06] transition-all duration-300">
+                <div className="w-9 h-9 rounded-lg bg-surface-3 border border-border/80 flex items-center justify-center shrink-0 text-sm group-hover:border-border-hover group-hover:bg-surface-4 transition-all duration-300">
                   {tmpl.icon || (
-                    <span className="text-xs font-mono font-semibold text-text-secondary group-hover:text-accent transition-colors">
+                    <span className="text-xs font-mono font-semibold text-text-secondary group-hover:text-text-primary transition-colors">
                       {(tmpl.displayName || tmpl.name || '?').charAt(0).toUpperCase()}
                     </span>
                   )}
                 </div>
                 <div className="flex-1 min-w-0">
-                  <h3 className="text-sm font-semibold text-text-primary truncate group-hover:text-accent transition-colors">
+                  <h3 className="text-sm font-semibold text-text-primary truncate group-hover:text-text-primary transition-colors">
                     {tmpl.displayName || tmpl.name}
                   </h3>
                   {tmpl.category && <span className="chip mt-1.5">{tmpl.category}</span>}
@@ -102,8 +105,8 @@ export default function TemplatesPage() {
                 <button
                   onClick={() => setDeployingId(tmpl.id)}
                   className="shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-semibold border border-border bg-surface-2/60 text-text-secondary
-                             transition-all duration-200 group-hover:border-accent/30 group-hover:text-accent
-                             hover:!bg-accent hover:!text-surface-0 hover:!border-accent"
+ transition-all duration-200 group-hover:border-border-hover group-hover:text-text-primary
+ hover:!bg-accent hover:!text-surface-0 hover:!border-accent"
                 >
                   Deploy
                 </button>
@@ -164,7 +167,7 @@ function DeployTemplateModal({ templateId, template, onClose }: {
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" onClick={onClose}>
-      <div className="card p-5 sm:p-6 w-full max-w-md max-h-[90dvh] overflow-y-auto animate-slide-up" onClick={(e) => e.stopPropagation()}>
+      <div className="card p-5 sm:p-6 w-full max-w-md max-h-[90dvh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <h3 className="section-title mb-4">Deploy {templateName}</h3>
         <form onSubmit={(e) => { e.preventDefault(); deployMutation.mutate() }} className="space-y-4">
           <div>
@@ -196,7 +199,7 @@ function DeployTemplateModal({ templateId, template, onClose }: {
                           e.target.checked ? [...prev, env.name] : prev.filter(n => n !== env.name)
                         )
                       }}
-                      className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                      className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                     />
                     <span className="text-xs font-mono text-text-secondary">{env.name}</span>
                   </label>

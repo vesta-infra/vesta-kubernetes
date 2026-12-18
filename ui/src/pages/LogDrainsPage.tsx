@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, type LogDrain, type LogDrainType, type LogDrainPayload } from '../lib/api'
+import { Button, PageHeader } from '../components/ui'
 
 type FieldKind = 'text' | 'number' | 'boolean' | 'map' | 'secret'
 
@@ -129,19 +130,11 @@ export default function LogDrainsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <p className="text-sm text-text-secondary">
-          {drains.length} log drain{drains.length !== 1 ? 's' : ''}
-        </p>
-        <button onClick={() => { setCreating(true); setEditing(null) }} className="btn-primary whitespace-nowrap">
-          <span className="flex items-center gap-2">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            New Log Drain
-          </span>
-        </button>
-      </div>
+      <PageHeader
+        title={<>Log drains {!isLoading && <span className="text-text-tertiary font-normal tabular-nums">{drains.length}</span>}</>}
+        meta="Ship pod logs to an external store before they are lost with the pod."
+        actions={<Button variant="primary" icon="plus" onClick={() => { setCreating(true); setEditing(null) }}>New log drain</Button>}
+      />
 
       {isLoading && <p className="text-sm text-text-tertiary">Loading…</p>}
 
@@ -194,7 +187,7 @@ export default function LogDrainsPage() {
                 )}
               </div>
               <div className="flex gap-2 shrink-0">
-                <button onClick={() => { setEditing(drain); setCreating(false) }} className="text-xs text-accent hover:text-accent-glow">
+                <button onClick={() => { setEditing(drain); setCreating(false) }} className="text-xs text-text-primary hover:underline underline-offset-4">
                   Edit
                 </button>
                 <button
@@ -530,7 +523,7 @@ function DrainField({ field, value, hasStoredSecret, onChange }: {
           </div>
         ))}
         <button onClick={() => onChange({ ...(value ?? {}), '': '' })}
-          className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         {field.help && <p className="text-[10px] text-text-tertiary mt-1">{field.help}</p>}
       </div>
     )

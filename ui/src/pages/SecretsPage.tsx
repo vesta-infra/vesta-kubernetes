@@ -5,6 +5,7 @@ import { useUserRole, useIsProjectOwner } from '../lib/useRole'
 import { parseEnvContent, secretKeyError, truncateSecretKey } from '../lib/secretKeys'
 import CopyEnvButton from '../components/CopyEnvButton'
 import RevealableInput from '../components/RevealableInput'
+import { PageHeader, Spinner, TabBar } from '../components/ui'
 
 export default function SecretsPage() {
   const queryClient = useQueryClient()
@@ -24,21 +25,13 @@ export default function SecretsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex border-b border-border overflow-x-auto scrollbar-none mb-2">
-        {(['registry', 'shared', 'app'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`shrink-0 whitespace-nowrap px-3 md:px-5 py-3 text-xs font-mono tracking-wider uppercase transition-colors ${
-              activeTab === tab
-                ? 'text-accent border-b-2 border-accent'
-                : 'text-text-tertiary hover:text-text-secondary'
-            }`}
-          >
-            {tab === 'registry' ? 'Registry Credentials' : tab === 'shared' ? 'Shared Secrets' : 'App Secrets'}
-          </button>
-        ))}
-      </div>
+      <PageHeader title="Secrets" meta="Registry credentials, project-wide shared secrets and per-app secrets." />
+      <TabBar
+        label="Secret types"
+        tabs={[{ key: 'registry', label: 'Registry credentials' }, { key: 'shared', label: 'Shared secrets' }, { key: 'app', label: 'App secrets' }]}
+        active={activeTab}
+        onChange={(k) => setActiveTab(k as typeof activeTab)}
+      />
 
       {activeTab === 'registry' && <RegistrySecretsSection />}
 
@@ -170,7 +163,7 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
             <button
               onClick={() => setConfirmOpen(true)}
               disabled={loading}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
             >
               {loading ? 'Loading...' : 'Reveal'}
             </button>
@@ -178,7 +171,7 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
           {revealed && (
             <button
               onClick={() => setRevealed(null)}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
             >
               Hide
             </button>
@@ -211,7 +204,7 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
 
       {confirmOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50" onClick={() => setConfirmOpen(false)}>
-          <div className="card p-6 w-full max-w-sm animate-slide-up" onClick={(e) => e.stopPropagation()}>
+          <div className="card p-6 w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center gap-3 mb-4">
               <div className="w-10 h-10 rounded-xl bg-yellow-500/10 flex items-center justify-center">
                 <svg className="w-5 h-5 text-yellow-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -341,7 +334,7 @@ function SharedSecretsSection() {
       </div>
 
       {showCreate && (
-        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-5 space-y-4 animate-slide-up">
+        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-5 space-y-4">
           <h3 className="section-title">Create Shared Secret</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -384,7 +377,7 @@ function SharedSecretsSection() {
                 </div>
               ))}
             </div>
-            <button type="button" onClick={() => setKeys([...keys, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow transition-colors mt-2 font-mono">
+            <button type="button" onClick={() => setKeys([...keys, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono">
               + Add key
             </button>
           </div>
@@ -484,15 +477,15 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
     <div className="card-hover px-5 py-4 group">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-4">
-          <div className="w-9 h-9 rounded-lg bg-accent/10 flex items-center justify-center">
-            <svg className="w-4 h-4 text-accent" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+          <div className="w-9 h-9 rounded-lg bg-surface-4 flex items-center justify-center">
+            <svg className="w-4 h-4 text-text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
           </div>
           <div>
             <p className="text-sm font-medium text-text-primary font-mono">{s.name}</p>
             {showProject && (
-              <span className="text-[11px] text-accent font-mono">{projectId}</span>
+              <span className="text-[11px] text-text-primary font-mono">{projectId}</span>
             )}
             {!revealed && (
               <div className="flex items-center gap-3 mt-1 flex-wrap">
@@ -516,7 +509,7 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
             <button
               onClick={handleReveal}
               disabled={revealLoading}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
             >
               {revealLoading ? 'Loading...' : 'Reveal'}
             </button>
@@ -524,7 +517,7 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
           {revealed && (
             <button
               onClick={() => setRevealed(null)}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
             >
               Hide
             </button>
@@ -537,13 +530,13 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
                 setDeletedKeys([])
                 setRevealed(null)
               }}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
             >
               Edit
             </button>
           )}
           {editMode && (
-            <button onClick={() => setEditMode(false)} className="text-xs text-text-tertiary hover:text-accent transition-colors">
+            <button onClick={() => setEditMode(false)} className="text-xs text-text-tertiary hover:text-text-primary transition-colors">
               Cancel
             </button>
           )}
@@ -574,7 +567,7 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
       )}
 
       {editMode && (
-        <div className="mt-3 border-t border-border pt-3 space-y-3 animate-slide-up">
+        <div className="mt-3 border-t border-border pt-3 space-y-3">
           <div>
             <label className="label">Update Values</label>
             <p className="text-[11px] text-text-tertiary mb-2">Update values, add new keys, or remove existing ones.</p>
@@ -615,7 +608,7 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
             <button
               type="button"
               onClick={() => setEditKeys([...editKeys, { key: '', value: '', isNew: true }])}
-              className="text-xs text-accent hover:text-accent-glow transition-colors mt-2 font-mono"
+              className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono"
             >
               + Add key
             </button>
@@ -708,7 +701,7 @@ function RegistrySecretsSection() {
       </div>
 
       {showCreate && (
-        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-5 space-y-4 animate-slide-up">
+        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-5 space-y-4">
           <h3 className="section-title">Add Registry Credential</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -835,7 +828,7 @@ function RegistrySecretsSection() {
                   usable instance-wide should say so rather than being the silent case.
                 */}
                 {s.scope === 'project' ? (
-                  <span className="text-[11px] text-accent">project: {s.project}</span>
+                  <span className="text-[11px] text-text-primary">project: {s.project}</span>
                 ) : (
                   <span className="text-[11px] text-text-quaternary">global</span>
                 )}
@@ -895,7 +888,7 @@ function RegistryTestButton({ name }: { name: string }) {
       <button
         onClick={() => test.mutate()}
         disabled={test.isPending}
-        className="text-xs text-text-tertiary hover:text-accent transition-colors"
+        className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
       >
         {test.isPending ? 'Testing…' : 'Test'}
       </button>
@@ -978,7 +971,7 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
     : keys.some(kv => kv.key)
 
   return (
-    <form onSubmit={handleSubmit} className="card p-5 space-y-4 animate-slide-up">
+    <form onSubmit={handleSubmit} className="card p-5 space-y-4">
       <h3 className="section-title">Create Secret</h3>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1039,10 +1032,10 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
               type="button"
               onClick={() => setInputMode('manual')}
               className={`px-3 py-1 text-xs rounded-md transition-colors ${
-                inputMode === 'manual'
-                  ? 'bg-surface-3 text-accent'
-                  : 'text-text-tertiary hover:text-text-secondary'
-              }`}
+ inputMode === 'manual'
+ ? 'bg-surface-3 text-text-primary'
+ : 'text-text-tertiary hover:text-text-secondary'
+ }`}
             >
               Key-Value
             </button>
@@ -1050,10 +1043,10 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
               type="button"
               onClick={() => setInputMode('env')}
               className={`px-3 py-1 text-xs rounded-md transition-colors ${
-                inputMode === 'env'
-                  ? 'bg-surface-3 text-accent'
-                  : 'text-text-tertiary hover:text-text-secondary'
-              }`}
+ inputMode === 'env'
+ ? 'bg-surface-3 text-text-primary'
+ : 'text-text-tertiary hover:text-text-secondary'
+ }`}
             >
               Paste .env
             </button>
@@ -1093,7 +1086,7 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
                 </div>
               ))}
             </div>
-            <button type="button" onClick={() => setKeys([...keys, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow transition-colors mt-2 font-mono">
+            <button type="button" onClick={() => setKeys([...keys, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono">
               + Add key
             </button>
           </>
@@ -1106,7 +1099,7 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-accent hover:text-accent-glow transition-colors font-mono flex-shrink-0 ml-2"
+                className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono flex-shrink-0 ml-2"
               >
                 Upload file
               </button>
@@ -1153,14 +1146,3 @@ function CreateSecretForm({ apps, onClose }: { apps: any[]; onClose: () => void 
   )
 }
 
-function Spinner() {
-  return (
-    <div className="flex items-center justify-center py-16">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
-    </div>
-  )
-}

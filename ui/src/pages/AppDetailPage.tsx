@@ -12,6 +12,17 @@ import AppDiagnostics from '../components/AppDiagnostics'
 import { ImageRepositoryInput, ImageTagInput } from '../components/RegistryPicker'
 import { BranchPicker } from '../components/BranchPicker'
 import { PodLogs, PodTerminal, type PodSource } from '../components/PodViewers'
+import { DeployDrawer } from '../components/DeployDrawer'
+import {
+  Button, CopyButton, Dialog, EmptyState, Field, Icon, Menu, Notice, PageHeader, Panel, Spinner, StatusBadge,
+  TechValue, type MenuItem,
+} from '../components/ui'
+import { exactTime, imageTag, timeAgo } from '../lib/status'
+
+const TAB_LABELS: Record<string, string> = {
+  overview: 'Overview', builds: 'Builds', secrets: 'Secrets', cronjobs: 'CronJobs', logs: 'Logs',
+  terminal: 'Terminal', metrics: 'Metrics', files: 'Files', schedule: 'Schedule',
+}
 
 // The cert-manager annotation that used to be the only way to pick an issuer. It is now
 // owned by the provider selector: the operator stamps it last, so a copy left in the raw
@@ -66,15 +77,17 @@ export default function AppDetailPage() {
     enabled: !!appId,
   })
 
-  const [tag, setTag] = useState('')
-  const [reason, setReason] = useState('')
 
   // The credential the tag picker lists through. Taken from the app's own pull secrets
   // rather than inferred from the image's host, which would mean a second copy of the host
   // normalisation rule living in TypeScript.
   const appPullSecret: string | undefined =
     app?.spec?.image?.imagePullSecrets?.[0]?.name
-  const [deployEnv, setDeployEnv] = useState('')
+  const [deployOpen, setDeployOpen] = useState(false)
+  const deployBtnRef = useRef<HTMLButtonElement>(null)
+  const [confirmStop, setConfirmStop] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleteText, setDeleteText] = useState('')
   const [secretEnv, setSecretEnv] = useState('')
   const [editing, setEditing] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
@@ -102,7 +115,6 @@ export default function AppDetailPage() {
   useEffect(() => {
     if (appEnvironments.length > 0) {
       if (!secretEnv) setSecretEnv(appEnvironments[0])
-      if (!deployEnv) setDeployEnv(appEnvironments[0])
       if (!selectedEnv) setSelectedEnv(appEnvironments[0])
     }
   }, [appEnvironments.join(',')])
@@ -117,14 +129,11 @@ export default function AppDetailPage() {
     .map((e: any) => e.name)
     .filter((name: string) => !appEnvironments.includes(name))
 
-  const deployMutation = useMutation({
-    mutationFn: () => api.deploy(appId!, { tag, environment: deployEnv, reason: reason || undefined }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['app', appId] })
-      queryClient.invalidateQueries({ queryKey: ['deployments', appId] })
-      setTag('')
-      setReason('')
-    },
+  // Shares the dashboard's unscoped health snapshot (ready pods, restarts); no extra per-app call.
+  const { data: healthAll } = useQuery({
+    queryKey: ['healthDashboard', ''],
+    queryFn: () => api.getHealthDashboard(),
+    refetchInterval: 30000,
   })
 
   const restartMutation = useMutation({
@@ -199,127 +208,96 @@ export default function AppDetailPage() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['app', appId] }),
   })
 
-  if (isLoading) return <Spinner />
+  if (isLoading) return <Spinner label="Loading app" />
 
   if (!app) {
     return (
-      <div className="card px-6 py-12 text-center">
-        <p className="text-sm text-text-secondary">App not found</p>
-        <Link to={appsPath} className="text-xs text-accent mt-2 inline-block">&larr; Back to apps</Link>
-      </div>
+      <Panel>
+        <EmptyState
+          title="App not found"
+          body="It may have been deleted, or you may not have access to it."
+          action={<Link to={appsPath} className="btn-secondary"><Icon name="chevronLeft" />Back to apps</Link>}
+        />
+      </Panel>
     )
   }
 
   const phase = app.status?.phase || 'Pending'
+  const canMutate = role !== 'viewer'
+  const projectLabel: string = app.projectName || app.project || app.spec?.project || ''
+  const healthEntry = (healthAll?.apps ?? []).find((a: any) => a.id === appId)
+  const tabsForRole: TabType[] = ['overview', 'builds', ...(canMutate ? ['secrets', 'cronjobs', 'logs', 'terminal'] as TabType[] : ['logs'] as TabType[]), 'metrics', 'files', 'schedule']
+  // On narrow screens the less-used tabs move into a labelled More menu.
+  const MOBILE_TABS: TabType[] = ['overview', 'logs', 'builds', 'metrics']
+  const overflowTabs = tabsForRole.filter((t) => !MOBILE_TABS.includes(t))
+
+  const menuItems: MenuItem[] = canMutate ? [
+    { label: editing ? 'Close editor' : 'Edit', icon: 'pencil', onSelect: () => setEditing((v) => !v) },
+    { label: 'Clone', icon: 'copy', onSelect: () => setShowCloneModal(true) },
+    ...(phase === 'Running' && app.spec?.sleep?.enabled
+      ? [{ label: sleepMutation.isPending ? 'Sleeping…' : 'Sleep', icon: 'moon' as const, onSelect: () => sleepMutation.mutate(), disabled: sleepMutation.isPending }]
+      : []),
+    { type: 'divider' },
+    ...(phase === 'Running' ? [{ label: 'Stop…', icon: 'stop' as const, danger: true, onSelect: () => setConfirmStop(true) }] : []),
+    { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => { setDeleteText(''); setConfirmDelete(true) } },
+  ] : [
+    { label: 'Logs', icon: 'logs', onSelect: () => setActiveTab('logs') },
+  ]
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <Link to={appsPath} className="text-text-tertiary hover:text-text-secondary transition-colors">
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-            </svg>
-          </Link>
-          <div>
-            <h2 className="text-xl font-display italic text-text-primary">{app.name}</h2>
-            <div className="flex items-center gap-2 mt-0.5">
-              {app.projectId && (
-                <Link
-                  to={`/projects/${app.projectId}`}
-                  className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+    <div className="space-y-5">
+      <PageHeader
+        title={<><span className="truncate max-w-full">{app.name}</span><StatusBadge phase={phase} /></>}
+        meta={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {app.projectId ? (
+              <Link to={`/projects/${app.projectId}`} className="font-mono text-tech text-text-secondary hover:text-text-primary">{projectLabel || app.projectId}</Link>
+            ) : projectLabel ? (
+              <span className="font-mono text-tech text-text-secondary">{projectLabel}</span>
+            ) : null}
+            {appEnvironments.length > 0 && (
+              <label className="inline-flex items-center gap-2">
+                <span className="text-meta text-text-tertiary">Environment</span>
+                <select
+                  value={selectedEnv}
+                  onChange={(e) => setSelectedEnv(e.target.value)}
+                  className="input-field h-8 w-auto min-w-[140px] text-meta"
+                  aria-label="Environment"
                 >
-                  {app.projectName || app.project || app.projectId}
-                </Link>
-              )}
-              {!app.projectId && app.project && (
-                <span className="text-xs text-text-tertiary font-mono">{app.project}</span>
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {role !== 'viewer' && (
-          <button
-            onClick={() => setEditing(!editing)}
-            className="btn-ghost text-xs"
-          >
-            <span className="flex items-center gap-1.5">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-              </svg>
-              {editing ? 'Cancel Edit' : 'Edit'}
-            </span>
-          </button>
-          )}
-          {role !== 'viewer' && phase === 'Sleeping' && (
-          <button
-            onClick={() => wakeMutation.mutate()}
-            disabled={wakeMutation.isPending}
-            className="btn-primary text-xs"
-          >
-            {wakeMutation.isPending ? 'Waking...' : 'Wake Up'}
-          </button>
-          )}
-          {role !== 'viewer' && phase === 'Stopped' && (
-          <button
-            onClick={() => startMutation.mutate()}
-            disabled={startMutation.isPending}
-            className="btn-primary text-xs"
-          >
-            {startMutation.isPending ? 'Starting...' : 'Start'}
-          </button>
-          )}
-          {role !== 'viewer' && phase === 'Running' && (
-          <button
-            onClick={() => stopMutation.mutate()}
-            disabled={stopMutation.isPending}
-            className="btn-ghost text-xs text-status-failed"
-          >
-            {stopMutation.isPending ? 'Stopping...' : 'Stop'}
-          </button>
-          )}
-          {role !== 'viewer' && phase === 'Running' && app.spec?.sleep?.enabled && (
-          <button
-            onClick={() => sleepMutation.mutate()}
-            disabled={sleepMutation.isPending}
-            className="btn-ghost text-xs text-status-pending"
-          >
-            {sleepMutation.isPending ? 'Sleeping...' : 'Sleep'}
-          </button>
-          )}
-          {role !== 'viewer' && (
-          <button
-            onClick={() => setShowCloneModal(true)}
-            className="btn-ghost text-xs"
-          >
-            <span className="flex items-center gap-1.5">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-              </svg>
-              Clone
-            </span>
-          </button>
-          )}
-          {role !== 'viewer' && (
-          <button
-            onClick={() => {
-              if (confirm(`Delete app "${app.name}"? This cannot be undone.`))
-                deleteMutation.mutate()
-            }}
-            disabled={deleteMutation.isPending}
-            className="btn-ghost text-xs text-status-failed hover:bg-status-failed/10"
-          >
-            <span className="flex items-center gap-1.5">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-              {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
-            </span>
-          </button>
-          )}
-        </div>
-      </div>
+                  {appEnvironments.map((env) => <option key={env} value={env}>{env}</option>)}
+                </select>
+              </label>
+            )}
+            {app.status?.reason && (
+              <span className="font-mono text-[12px] text-status-failed" title={app.status.message || app.status.reason}>{app.status.reason}</span>
+            )}
+          </span>
+        }
+        actions={
+          <>
+            {canMutate && phase === 'Sleeping' && (
+              <Button icon="sun" onClick={() => wakeMutation.mutate()} loading={wakeMutation.isPending}>
+                {wakeMutation.isPending ? 'Waking…' : 'Wake up'}
+              </Button>
+            )}
+            {canMutate && phase === 'Stopped' && (
+              <Button icon="play" onClick={() => startMutation.mutate()} loading={startMutation.isPending}>
+                {startMutation.isPending ? 'Starting…' : 'Start'}
+              </Button>
+            )}
+            {canMutate && appEnvironments.length > 0 && (
+              <Button ref={deployBtnRef} variant="primary" icon="rocket" onClick={() => setDeployOpen(true)}>Deploy</Button>
+            )}
+            <Menu label="More actions" items={menuItems} />
+          </>
+        }
+      />
+
+      {(stopMutation.isError || deleteMutation.isError || wakeMutation.isError || startMutation.isError || sleepMutation.isError) && (
+        <Notice tone="danger" title="That action failed">
+          {((stopMutation.error || deleteMutation.error || wakeMutation.error || startMutation.error || sleepMutation.error) as Error)?.message}
+        </Notice>
+      )}
 
       {showCloneModal && (
         <CloneAppModal
@@ -331,154 +309,199 @@ export default function AppDetailPage() {
         />
       )}
 
+      <Dialog
+        open={confirmStop}
+        onClose={() => setConfirmStop(false)}
+        title={`Stop ${app.name}?`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmStop(false)}>Cancel</Button>
+            <Button variant="danger" icon="stop" loading={stopMutation.isPending} onClick={() => stopMutation.mutate(undefined, { onSettled: () => setConfirmStop(false) })}>Stop app</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-body text-text-secondary">
+          <p>This scales <span className="text-text-primary font-medium">{app.name}</span> to zero in <span className="text-text-primary font-medium">every environment</span>:</p>
+          <div className="flex flex-wrap gap-1">{appEnvironments.map((e) => <span key={e} className="chip">{e}</span>)}</div>
+          <p className="text-meta text-text-tertiary">Configuration is kept. Start the app again from this page.</p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title={`Delete ${app.name}?`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmDelete(false)}>Cancel</Button>
+            <Button variant="danger" icon="trash" loading={deleteMutation.isPending} disabled={deleteText !== app.name} onClick={() => deleteMutation.mutate()}>Delete app</Button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-body text-text-secondary">
+          <Notice tone="danger" title="This cannot be undone">
+            Deletes the app and its workloads in every environment
+            {appEnvironments.length > 0 && <> ({appEnvironments.join(', ')})</>}{projectLabel && <> of project <span className="font-mono">{projectLabel}</span></>}.
+          </Notice>
+          <Field label={<>Type <span className="font-mono text-text-primary">{app.name}</span> to confirm</>} htmlFor="delete-confirm">
+            <input id="delete-confirm" value={deleteText} onChange={(e) => setDeleteText(e.target.value)} className="input-field font-mono" autoComplete="off" spellCheck={false} data-autofocus />
+          </Field>
+        </div>
+      </Dialog>
+
+      <DeployDrawer
+        open={deployOpen}
+        onClose={() => { setDeployOpen(false); requestAnimationFrame(() => deployBtnRef.current?.focus()) }}
+        app={app}
+        appId={appId!}
+        projectLabel={projectLabel}
+        environments={appEnvironments}
+        envConfigs={projectEnvs?.items || []}
+        initialEnv={selectedEnv}
+        pullSecret={appPullSecret}
+      />
+
       {editing && (
         <EditAppForm appId={appId!} app={app} onClose={() => setEditing(false)} />
       )}
 
-      <div className="flex border-b border-border overflow-x-auto scrollbar-none">
-        {(['overview', 'builds', ...(role !== 'viewer' ? ['secrets' as const, 'cronjobs' as const, 'logs' as const, 'terminal' as const] : ['logs' as const]), 'metrics', 'files', 'schedule'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`shrink-0 whitespace-nowrap px-3 md:px-5 py-3 text-xs font-mono tracking-wider uppercase transition-colors ${
-              activeTab === tab
-                ? 'text-accent border-b-2 border-accent'
-                : 'text-text-tertiary hover:text-text-secondary'
-            }`}
-          >
-            {tab}
-          </button>
-        ))}
+      <div className="flex items-center border-b border-border" role="tablist" aria-label="App sections">
+        <div className="flex min-w-0 overflow-x-auto scrollbar-none">
+          {tabsForRole.map((tab) => {
+            const active = activeTab === tab
+            return (
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab)}
+                className={`relative shrink-0 whitespace-nowrap h-11 px-3 text-body font-medium transition-colors
+ ${!MOBILE_TABS.includes(tab) && !active ? 'hidden md:block' : ''}
+ ${active ? 'text-text-primary' : 'text-text-tertiary hover:text-text-primary'}`}
+              >
+                {TAB_LABELS[tab]}
+                {active && <span className="absolute left-3 right-3 -bottom-px h-0.5 bg-accent rounded-full" aria-hidden="true" />}
+              </button>
+            )
+          })}
+        </div>
+        {overflowTabs.length > 0 && (
+          <div className="md:hidden ml-auto pl-2">
+            <Menu
+              label="More sections"
+              triggerClassName="btn-ghost btn-sm"
+              trigger={<>More<Icon name="chevronDown" size={14} /></>}
+              items={overflowTabs.map((t) => ({ label: TAB_LABELS[t], onSelect: () => setActiveTab(t), hint: activeTab === t ? 'Current' : undefined }))}
+            />
+          </div>
+        )}
       </div>
 
       {activeTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 space-y-4">
-            <AppDiagnostics appId={appId!} phase={phase} />
-
-            <section className="card p-5">
-              <h3 className="section-title mb-4">Status</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-                <InfoItem label="Phase">
-                  <StatusBadge phase={phase} />
-                </InfoItem>
-                <InfoItem label="URL">
-                  {app.status?.url ? (
-                    <a href={app.status.url} target="_blank" rel="noopener noreferrer" className="text-accent text-sm hover:underline break-all">
-                      {app.status.url}
-                    </a>
-                  ) : (
-                    <span className="text-text-tertiary text-sm">—</span>
-                  )}
-                </InfoItem>
-                <InfoItem label="Current Image">
-                  <span className="font-mono text-xs text-text-secondary">{app.status?.currentImage || '—'}</span>
-                </InfoItem>
-                <InfoItem label="Last Deployed">
-                  <span className="text-sm text-text-secondary">
-                    {app.status?.lastDeployedAt
-                      ? new Date(app.status.lastDeployedAt).toLocaleString()
-                      : '—'}
+        <div className="space-y-4">
+          {/* ---------------------------------------------------- summary strip */}
+          <section className="panel grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 divide-border [&>*]:border-border" aria-label="Current state">
+            <SummaryCell label="Current image" className="col-span-2 md:col-span-3 xl:col-span-2 border-b xl:border-b-0 xl:border-r">
+              {app.status?.currentImage ? (
+                <ImageRef value={app.status.currentImage} />
+              ) : <span className="text-text-tertiary">Not deployed</span>}
+            </SummaryCell>
+            <SummaryCell label="Last deployed" className="border-r border-b md:border-b xl:border-b-0">
+              {app.status?.lastDeployedAt || healthEntry?.lastDeployedAt ? (
+                <span title={exactTime(app.status?.lastDeployedAt || healthEntry?.lastDeployedAt)}>{timeAgo(app.status?.lastDeployedAt || healthEntry?.lastDeployedAt)}</span>
+              ) : <span className="text-text-tertiary">—</span>}
+            </SummaryCell>
+            <SummaryCell label="Ready / desired pods" className="border-b md:border-r xl:border-b-0">
+              {healthEntry ? (
+                healthEntry.totalPods === 0 ? <span className="text-text-tertiary">No pods requested</span> : (
+                  <span className="tabular-nums">
+                    <span className={healthEntry.readyPods >= healthEntry.totalPods ? '' : healthEntry.readyPods === 0 ? 'text-status-failed' : 'text-status-pending'}>{healthEntry.readyPods}</span>
+                    <span className="text-text-tertiary"> / {healthEntry.totalPods}</span>
                   </span>
-                </InfoItem>
-                {app.spec?.sleep?.enabled && (
-                  <InfoItem label="Sleep Mode">
-                    <div className="min-w-0">
-                      <span className="text-xs font-mono text-status-pending">
-                        {phase === 'Sleeping'
-                          ? 'Sleeping'
-                          : app.spec.sleep.autoSleep
-                          ? `Auto (idle ${app.spec.sleep.inactivityTimeout || '30m'})`
-                          : 'Manual'}
-                      </span>
-                      {/*
-                        Why it is or is not sleeping, written by the sweeper on every pass.
-                        Without it the feature is invisible while idle: somebody who turned
-                        on auto-sleep and sees the app still running cannot tell whether it
-                        is busy, whether Prometheus is missing, or whether Vesta is simply
-                        not looking.
-                      */}
-                      {app.status?.sleepReason && (
-                        <p className="text-[11px] text-text-tertiary mt-0.5 break-words">
-                          {app.status.sleepReason}
-                        </p>
-                      )}
-                    </div>
-                  </InfoItem>
-                )}
-                <AppSecurityProfile appId={appId!} app={app} role={role} />
-              </div>
-            </section>
+                )
+              ) : <span className="text-text-tertiary">Unavailable</span>}
+            </SummaryCell>
+            <SummaryCell label="Restarts" className="border-r md:border-b-0 xl:border-r" title="Cumulative container restart counter. No time window is known.">
+              {healthEntry ? <span className="tabular-nums">{healthEntry.restarts ?? 0}</span> : <span className="text-text-tertiary">—</span>}
+            </SummaryCell>
+            <SummaryCell label="Service URL" className="md:col-span-2 xl:col-span-1">
+              {app.status?.url ? (
+                <a href={app.status.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 min-w-0 max-w-full font-mono text-tech text-text-primary hover:underline underline-offset-4 decoration-border-strong">
+                  <span className="truncate">{app.status.url.replace(/^https?:\/\//, '')}</span>
+                  <Icon name="externalLink" size={12} className="text-text-tertiary" />
+                </a>
+              ) : <span className="text-text-tertiary" title="No public URL is reported. This alone does not mean the service is internal.">None reported</span>}
+            </SummaryCell>
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          <div className="lg:col-span-2 space-y-4 min-w-0">
+            <AppDiagnostics appId={appId!} phase={phase} />
 
             {/* Domains */}
             {rawEnvs.some((e: any) => {
               const env = typeof e === 'string' ? { name: e } : e
               return env.ingress?.domains?.length > 0 || env.ingress?.domain || env.ingress?.redirectDomains?.length > 0
             }) && (
-              <section className="card p-5">
-                <h3 className="section-title mb-3">Domains</h3>
-                <div className="space-y-3">
-                  {rawEnvs.map((e: any) => {
-                    const env = typeof e === 'string' ? { name: e } : e
-                    const envDomains = env.ingress?.domains || (env.ingress?.domain ? [env.ingress.domain] : [])
-                    const redirectDomains = env.ingress?.redirectDomains || []
-                    if (envDomains.length === 0 && redirectDomains.length === 0) return null
-                    const tlsEnabled = env.ingress?.tls
-                    const scheme = tlsEnabled ? 'https' : 'http'
-                    const targetDomain = env.ingress?.redirectTarget || envDomains[0] || ''
-                    return (
-                      <div key={env.name} className="bg-surface-1 border border-border rounded-lg p-3">
-                        <div className="flex items-center gap-2 mb-2">
-                          <span className="text-xs font-semibold text-accent">{env.name}</span>
-                          {tlsEnabled && <span className="text-[10px] text-status-healthy font-medium">🔒 TLS</span>}
-                        </div>
-                        {envDomains.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mb-1.5">
-                            {envDomains.map((d: string) => (
+              <Panel title="Domains" icon="globe" bodyClassName="divide-y divide-border">
+                {rawEnvs.map((e: any) => {
+                  const env = typeof e === 'string' ? { name: e } : e
+                  const envDomains = env.ingress?.domains || (env.ingress?.domain ? [env.ingress.domain] : [])
+                  const redirectDomains = env.ingress?.redirectDomains || []
+                  if (envDomains.length === 0 && redirectDomains.length === 0) return null
+                  const tlsEnabled = env.ingress?.tls
+                  const scheme = tlsEnabled ? 'https' : 'http'
+                  const targetDomain = env.ingress?.redirectTarget || envDomains[0] || ''
+                  return (
+                    <div key={env.name} className="px-5 py-4">
+                      <div className="flex items-center gap-2 mb-2.5">
+                        <span className="chip">{env.name}</span>
+                        {tlsEnabled && <span className="inline-flex items-center gap-1 text-meta text-text-secondary"><Icon name="lock" size={12} />TLS</span>}
+                      </div>
+                      {envDomains.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {envDomains.map((d: string) => {
+                            const port = domainPortFor(effectiveDomainPorts(env.ingress, app.spec?.ingress), d)
+                            return (
                               <a
                                 key={d}
                                 href={`${scheme}://${d}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface-2 border border-border rounded-md text-xs font-mono text-text-primary hover:border-accent hover:text-accent transition-colors"
+                                className="inline-flex items-center gap-1.5 h-7 px-2.5 bg-surface-3 border border-border rounded-badge font-mono text-[12px] text-text-primary hover:border-border-hover hover:bg-surface-4 transition-colors"
                               >
                                 {d}
-                                {domainPortFor(effectiveDomainPorts(env.ingress, app.spec?.ingress), d) && (
-                                  <span className="text-[10px] text-text-tertiary" title="Routed to this service port instead of the default">
-                                    → {domainPortFor(effectiveDomainPorts(env.ingress, app.spec?.ingress), d)}
-                                  </span>
-                                )}
-                                <svg className="w-3 h-3 opacity-50" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" /></svg>
+                                {port && <span className="text-text-tertiary" title="Routed to this service port instead of the default">→ {port}</span>}
+                                <Icon name="externalLink" size={12} className="text-text-tertiary" />
                               </a>
-                            ))}
-                          </div>
-                        )}
-                        {redirectDomains.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 mt-1">
-                            {redirectDomains.map((d: string) => (
-                              <a
-                                key={d}
-                                href={`${scheme}://${d}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-surface-2 border border-border-subtle rounded-md text-[11px] font-mono text-text-secondary hover:border-accent hover:text-accent transition-colors"
-                              >
-                                {d} <span className="text-text-tertiary">→</span> <span className="text-text-primary">{targetDomain}</span>
-                              </a>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </section>
+                            )
+                          })}
+                        </div>
+                      )}
+                      {redirectDomains.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                          {redirectDomains.map((d: string) => (
+                            <a
+                              key={d}
+                              href={`${scheme}://${d}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 h-7 px-2.5 border border-border rounded-badge font-mono text-[12px] text-text-secondary hover:border-border-hover transition-colors"
+                            >
+                              {d} <span className="text-text-tertiary">→</span> <span className="text-text-primary">{targetDomain}</span>
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </Panel>
             )}
 
             {appEnvironments.length > 0 && (
-            <section className="card p-5">
-              <h3 className="section-title mb-4">Service Discovery</h3>
-              <div className="space-y-3">
+              <Panel title="Service discovery" icon="server" meta="In-cluster addresses" bodyClassName="divide-y divide-border">
                 {appEnvironments.map((env: string) => {
                   const namespace = `${projectId}-${env}`
                   const svcName = app.name || appId
@@ -500,63 +523,51 @@ export default function AppDetailPage() {
                     ? svcPorts.map(p => ({ key: `${p.port}`, name: svcPorts.length > 1 ? p.name : '', value: `${svcName}.${namespace}.svc.cluster.local:${p.port}` }))
                     : [{ key: 'default', name: '', value: `${svcName}.${namespace}.svc.cluster.local` }]
                   return (
-                    <div key={env} className="bg-surface-1 border border-border rounded-lg p-3">
-                      <p className="text-xs font-medium text-text-secondary mb-2">{env}</p>
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-text-tertiary w-28 flex-shrink-0">Service</span>
-                          <code className="text-xs text-accent bg-surface-3 px-2 py-0.5 rounded font-mono select-all break-all">{svcName}</code>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-text-tertiary w-28 flex-shrink-0">Namespace DNS</span>
-                          <code className="text-xs text-accent bg-surface-3 px-2 py-0.5 rounded font-mono select-all break-all">{svcName}.{namespace}</code>
-                        </div>
+                    <div key={env} className="px-5 py-3.5">
+                      <span className="chip mb-2">{env}</span>
+                      <dl className="space-y-1">
+                        <DnsRow label="Service" value={svcName} />
+                        <DnsRow label="Namespace DNS" value={`${svcName}.${namespace}`} />
                         {dnsRows.map((row, i) => (
-                          <div key={row.key} className="flex items-center gap-2">
-                            <span className="text-[11px] text-text-tertiary w-28 flex-shrink-0">{i === 0 ? 'Cluster DNS' : ''}</span>
-                            <code className="text-xs text-accent bg-surface-3 px-2 py-0.5 rounded font-mono select-all break-all">{row.value}</code>
-                            {row.name && <span className="text-[11px] text-text-tertiary font-mono">{row.name}</span>}
-                          </div>
+                          <DnsRow key={row.key} label={i === 0 ? 'Cluster DNS' : ''} value={row.value} note={row.name} />
                         ))}
-                      </div>
+                      </dl>
                     </div>
                   )
                 })}
-              </div>
-            </section>
+              </Panel>
             )}
 
             {appEnvironments.length > 0 && (
-            <RateLimitSection appId={appId!} environments={appEnvironments} role={role} />
+              <RateLimitSection appId={appId!} environments={appEnvironments} role={role} />
             )}
 
             {appEnvironments.length > 0 && (
-            <section className="card p-5">
-              <MiddlewareAttachSection appId={appId!} environments={appEnvironments} role={role} />
-            </section>
+              <section className="panel p-5">
+                <MiddlewareAttachSection appId={appId!} environments={appEnvironments} role={role} />
+              </section>
             )}
 
-            <section className="card p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="section-title">Environments</h3>
-                {availableEnvs.length > 0 && role !== 'viewer' && (
-                  <select
-                    value=""
-                    onChange={(e) => {
-                      if (e.target.value) addEnvMutation.mutate(e.target.value)
-                    }}
-                    className="input-field text-xs w-auto"
-                    disabled={addEnvMutation.isPending}
-                  >
-                    <option value="">+ Add environment</option>
-                    {availableEnvs.map((name: string) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </select>
-                )}
-              </div>
+            <Panel
+              title="Environments"
+              icon="projects"
+              actions={availableEnvs.length > 0 && canMutate ? (
+                <select
+                  value=""
+                  onChange={(e) => { if (e.target.value) addEnvMutation.mutate(e.target.value) }}
+                  className="input-field h-8 w-auto text-meta"
+                  disabled={addEnvMutation.isPending}
+                  aria-label="Add environment"
+                >
+                  <option value="">Add environment…</option>
+                  {availableEnvs.map((name: string) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              ) : undefined}
+            >
               {appEnvironments.length === 0 ? (
-                <p className="text-sm text-text-tertiary">No environments assigned</p>
+                <p className="text-body text-text-tertiary">No environments assigned{availableEnvs.length > 0 && canMutate ? '. Add one to deploy this app.' : '.'}</p>
               ) : (
                 <div className="space-y-2">
                   {appEnvironments.map((env: string) => {
@@ -581,184 +592,114 @@ export default function AppDetailPage() {
                   })}
                 </div>
               )}
-            </section>
+            </Panel>
 
-            <section className="card p-5">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="section-title mb-0">Deployment History</h3>
-                {appEnvironments.length > 1 && (
-                  <select
-                    value={historyEnvFilter}
-                    onChange={(e) => setHistoryEnvFilter(e.target.value)}
-                    className="bg-surface-secondary border border-border rounded px-2 py-1 text-xs font-mono"
-                  >
-                    <option value="">All environments</option>
-                    {appEnvironments.map((env: string) => (
-                      <option key={env} value={env}>{env}</option>
-                    ))}
-                  </select>
-                )}
-              </div>
+            <Panel
+              title="Deployment history"
+              icon="clock"
+              bodyClassName="p-0"
+              actions={appEnvironments.length > 1 ? (
+                <select
+                  value={historyEnvFilter}
+                  onChange={(e) => setHistoryEnvFilter(e.target.value)}
+                  className="input-field h-8 w-auto text-meta"
+                  aria-label="Filter history by environment"
+                >
+                  <option value="">All environments</option>
+                  {appEnvironments.map((env: string) => (
+                    <option key={env} value={env}>{env}</option>
+                  ))}
+                </select>
+              ) : undefined}
+            >
               {(!deployments?.items || deployments.items.length === 0) ? (
-                <p className="text-sm text-text-tertiary">No deployments yet</p>
+                <p className="px-5 py-4 text-body text-text-tertiary">No deployments yet</p>
               ) : (
-                <div className="space-y-0">
+                <ul className="divide-y divide-border">
                   {deployments.items
                     .filter((d: any) => !historyEnvFilter || d.environment === historyEnvFilter)
                     .map((d: any, i: number) => (
-                    <div key={i} className="flex items-center justify-between py-3 border-b border-border-subtle last:border-0 group">
-                      <div className="flex items-center gap-3">
-                        <div className="w-6 h-6 rounded bg-surface-3 flex items-center justify-center text-[10px] font-mono text-text-tertiary">
+                    <li key={i} className="flex items-center justify-between gap-4 px-5 min-h-[48px] py-2.5">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="shrink-0 inline-flex items-center justify-center min-w-[32px] h-6 px-1.5 rounded-badge bg-surface-3 border border-border font-mono text-[12px] text-text-secondary">
                           v{d.version}
+                        </span>
+                        <div className="min-w-0">
+                          <span className="block font-mono text-tech text-text-primary truncate" title={d.image}>{d.image ? imageTag(d.image) : '—'}</span>
+                          <span className="block text-meta text-text-tertiary truncate">
+                            {d.deployedBy || 'unknown'}
+                            {d.commitSHA && <> · <span className="font-mono">{d.commitSHA.slice(0, 7)}</span></>}
+                          </span>
                         </div>
-                        <div>
-                          <span className="font-mono text-xs text-text-secondary">{d.image || '—'}</span>
-                          {d.commitSHA && (
-                            <span className="ml-2 font-mono text-[11px] text-text-tertiary">
-                              {d.commitSHA.slice(0, 7)}
-                            </span>
-                          )}
-                        </div>
-                        {d.environment && (
-                          <span className="text-[10px] font-mono text-accent bg-accent/10 px-1.5 py-0.5 rounded">{d.environment}</span>
-                        )}
+                        {d.environment && <span className="chip shrink-0">{d.environment}</span>}
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs text-text-tertiary font-mono">{d.deployedBy}</span>
-                        {d.version && role !== 'viewer' && (
-                          <button
-                            onClick={() => {
-                              if (confirm(`Rollback to version ${d.version}?`)) {
-                                const env = d.environment || prompt('Which environment?', appEnvironments[0] || '')
-                                if (env) rollbackMutation.mutate({ version: d.version, environment: env })
-                              }
-                            }}
-                            className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
-                          >
-                            Rollback
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                      {d.version && canMutate && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon="undo"
+                          onClick={() => {
+                            if (confirm(`Roll back to version ${d.version}?`)) {
+                              const env = d.environment || prompt('Which environment?', appEnvironments[0] || '')
+                              if (env) rollbackMutation.mutate({ version: d.version, environment: env })
+                            }
+                          }}
+                        >
+                          Roll back
+                        </Button>
+                      )}
+                    </li>
                   ))}
                   {deployments.items.filter((d: any) => !historyEnvFilter || d.environment === historyEnvFilter).length === 0 && (
-                    <p className="text-sm text-text-tertiary py-3">No deployments for this environment</p>
+                    <li className="px-5 py-4 text-body text-text-tertiary">No deployments for this environment</li>
                   )}
-                </div>
+                </ul>
               )}
-            </section>
+            </Panel>
           </div>
 
-          <div className="space-y-4">
-            {role !== 'viewer' && (
-            <section className="card p-5">
-              <h3 className="section-title mb-4">Deploy</h3>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  deployMutation.mutate()
-                }}
-                className="space-y-3"
-              >
-                <div>
-                  <label className="label">Environment</label>
-                  <select
-                    value={deployEnv}
-                    onChange={(e) => setDeployEnv(e.target.value)}
-                    className="input-field"
-                    required
-                  >
-                    <option value="">Select environment...</option>
-                    {appEnvironments.map((env: string) => (
-                      <option key={env} value={env}>{env}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="label">Image Tag</label>
-                  {/*
-                    The highest-value picker in the product: this field decides what
-                    actually runs, and nothing validated it. A typo here was only
-                    discovered as ImagePullBackOff, minutes later, blaming the image.
-                  */}
-                  <ImageTagInput
-                    secretName={appPullSecret}
-                    repository={app?.spec?.image?.repository}
-                    value={tag}
-                    onChange={setTag}
-                    className="input-field"
-                  />
-                </div>
-                <div>
-                  <label className="label">Reason</label>
-                  <input
-                    value={reason}
-                    onChange={(e) => setReason(e.target.value)}
-                    placeholder="CI build #123"
-                    className="input-field"
-                  />
-                </div>
-                <button type="submit" disabled={deployMutation.isPending || !tag || !deployEnv} className="btn-primary w-full">
-                  {deployMutation.isPending ? 'Deploying...' : `Deploy to ${deployEnv || '...'}`}
-                </button>
-                {deployMutation.isError && (
-                  <p className="text-status-failed text-xs">{(deployMutation.error as Error).message}</p>
-                )}
-                {deployMutation.isSuccess && (
-                  <p className="text-status-running text-xs">Deployment triggered</p>
-                )}
-              </form>
-            </section>
-            )}
-
-            <section className="card p-5">
-              <h3 className="section-title mb-4">Configuration</h3>
-              <div className="space-y-3">
-                {app.spec?.git?.repository && (
-                  <>
-                    <div className="flex items-center gap-2 mb-1">
-                      <svg className="w-4 h-4 text-text-tertiary" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-text-tertiary">Git Source</span>
-                    </div>
-                    <ConfigItem label="Repository" value={app.spec.git.repository} mono />
-                    <ConfigItem label="Branch" value={app.spec.git.branch || 'main'} mono />
-                    <ConfigItem label="Auto-deploy" value={app.spec.git.autoDeployOnPush ? 'Enabled' : 'Disabled'} accent={app.spec.git.autoDeployOnPush} />
-                    {app.spec?.build?.strategy && (
-                      <ConfigItem label="Build Strategy" value={app.spec.build.strategy} mono />
-                    )}
-                    {app.status?.lastCommitSHA && (
-                      <ConfigItem label="Last Commit" value={app.status.lastCommitSHA.slice(0, 8)} mono />
-                    )}
-                    <div className="border-t border-border-subtle my-3" />
-                  </>
-                )}
-                <ConfigItem label="Image Repository" value={app.spec?.image?.repository} mono />
-                {rawEnvs.length > 0 && (
-                  <div className="overflow-hidden">
-                    <dt className="text-[10px] font-mono uppercase tracking-wider text-text-tertiary mb-1">Image per Environment</dt>
-                    <dd className="flex flex-wrap gap-1.5">
-                      {rawEnvs.map((e: any) => {
-                        const env = typeof e === 'string' ? { name: e } : e
-                        const repo = env.image?.repository || app.spec?.image?.repository
-                        const tag = env.image?.tag || app.spec?.image?.tag
-                        const label = repo ? `${repo.split('/').pop()}:${tag || 'latest'}` : '—'
-                        return (
-                          <span key={env.name} className="px-2 py-0.5 bg-surface-1 border border-border rounded text-xs font-mono truncate max-w-full" title={`${env.name}: ${repo}:${tag || 'latest'}`}>
-                            <span className="text-accent">{env.name}</span>: {label}
-                          </span>
-                        )
-                      })}
-                    </dd>
+          <div className="space-y-4 min-w-0">
+            <Panel title="Runtime" icon="cpu">
+              <dl className="divide-y divide-border -my-2">
+                {app.spec?.sleep?.enabled && (
+                  <div className="py-2.5">
+                    <ConfigItem
+                      label="Sleep mode"
+                      value={phase === 'Sleeping' ? 'Sleeping' : app.spec.sleep.autoSleep ? `Auto · idle ${app.spec.sleep.inactivityTimeout || '30m'}` : 'Manual'}
+                    />
+                    {/*
+                      Why it is or is not sleeping, written by the sweeper on every pass.
+                      Without it the feature is invisible while idle.
+                    */}
+                    {app.status?.sleepReason && <p className="mt-1 text-meta text-text-tertiary break-words">{app.status.sleepReason}</p>}
                   </div>
                 )}
+                <ConfigItem label="Replicas" value={app.spec?.scaling?.replicas || app.status?.scaling?.currentReplicas || 1} />
+                <ConfigItem label="Autoscale" value={app.spec?.scaling?.autoscale?.enabled ? 'Enabled' : 'Disabled'} />
+                <div className="py-2.5 empty:hidden"><AppSecurityProfile appId={appId!} app={app} role={role} /></div>
+              </dl>
+            </Panel>
+
+            <Panel title="Configuration" icon="settings">
+              <dl className="divide-y divide-border -my-2">
+                {app.spec?.git?.repository && (
+                  <>
+                    <ConfigItem label="Repository" value={app.spec.git.repository} mono />
+                    <ConfigItem label="Branch" value={app.spec.git.branch || 'main'} mono />
+                    <ConfigItem label="Auto-deploy" value={app.spec.git.autoDeployOnPush ? 'Enabled' : 'Disabled'} />
+                    {app.spec?.build?.strategy && <ConfigItem label="Build strategy" value={app.spec.build.strategy} mono />}
+                    {app.status?.lastCommitSHA && <ConfigItem label="Last commit" value={app.status.lastCommitSHA.slice(0, 8)} mono />}
+                  </>
+                )}
+                <ConfigItem label="Image repository" value={app.spec?.image?.repository} mono copy />
                 {app.spec?.service?.ports?.length > 0 ? (
                   <>
-                    <ConfigItem label="Service Type" value={app.spec.service.type || 'ClusterIP'} />
-                    <div>
-                      <dt className="text-[10px] font-mono uppercase tracking-wider text-text-tertiary mb-1">Ports</dt>
-                      <dd className="flex flex-wrap gap-1.5">
+                    <ConfigItem label="Service type" value={app.spec.service.type || 'ClusterIP'} />
+                    <div className="py-2.5">
+                      <dt className="text-meta text-text-tertiary mb-1.5">Ports</dt>
+                      <dd className="flex flex-wrap gap-1">
                         {app.spec.service.ports.map((p: any) => (
-                          <span key={p.name} className="px-2 py-0.5 bg-surface-1 border border-border rounded text-xs font-mono">
+                          <span key={p.name} className="chip">
                             {p.name}: {p.port}→{p.targetPort || p.port}{p.nodePort ? ` (node:${p.nodePort})` : ''} {p.protocol !== 'TCP' ? p.protocol : ''}
                           </span>
                         ))}
@@ -768,18 +709,8 @@ export default function AppDetailPage() {
                 ) : (
                   <ConfigItem label="Port" value={app.spec?.runtime?.port} />
                 )}
-                <ConfigItem label="Replicas" value={app.spec?.scaling?.replicas || app.status?.scaling?.currentReplicas || 1} />
-                <ConfigItem
-                  label="Autoscale"
-                  value={app.spec?.scaling?.autoscale?.enabled ? 'Enabled' : 'Disabled'}
-                  accent={app.spec?.scaling?.autoscale?.enabled}
-                />
-                {app.spec?.ingress?.domain && (
-                  <ConfigItem label="Domain" value={app.spec.ingress.domain} mono />
-                )}
-                {app.spec?.ingress?.tls !== undefined && (
-                  <ConfigItem label="TLS" value={app.spec.ingress.tls ? 'Enabled' : 'Disabled'} accent={app.spec.ingress.tls} />
-                )}
+                {app.spec?.ingress?.domain && <ConfigItem label="Domain" value={app.spec.ingress.domain} mono />}
+                {app.spec?.ingress?.tls !== undefined && <ConfigItem label="TLS" value={app.spec.ingress.tls ? 'Enabled' : 'Disabled'} />}
                 {app.spec?.ingress?.tls && (
                   <ConfigItem
                     label="Certificate"
@@ -787,43 +718,52 @@ export default function AppDetailPage() {
                     mono={!!app.spec.ingress.clusterIssuer || !!app.spec.ingress.tlsSecretName}
                   />
                 )}
-              </div>
-              {app.spec?.cronjobs?.length > 0 && (
-                <div className="mt-5 pt-4 border-t border-border-subtle">
-                  <h4 className="text-[11px] font-mono uppercase tracking-wider text-text-tertiary mb-3">Cron Jobs</h4>
-                  <div className="space-y-2">
-                    {app.spec.cronjobs.map((cj: any) => (
-                      <div key={cj.name} className={`px-3 py-2 bg-surface-1 border border-border rounded-lg ${cj.enabled === false ? 'opacity-60' : ''}`}>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs font-mono text-accent">{cj.name}</span>
-                            <span className="text-[11px] font-mono text-text-tertiary bg-surface-3 px-2 py-0.5 rounded">{cj.schedule}</span>
-                            {cj.enabled === false && (
-                              <span className="text-[10px] uppercase tracking-wide text-status-failed bg-status-failed/5 border border-status-failed/20 px-1.5 py-0.5 rounded">Disabled</span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs text-text-secondary font-mono truncate max-w-[200px]">{cj.command}</span>
-                            {cj.resources?.size && (
-                              <span className="text-[10px] text-text-tertiary bg-surface-3 px-1.5 py-0.5 rounded">{cj.resources.size}</span>
-                            )}
-                          </div>
-                        </div>
-                        {cj.environments?.length > 0 && (
-                          <div className="mt-2 pt-1.5 border-t border-border-subtle flex flex-wrap gap-2">
-                            {cj.environments.map((envOvr: any) => (
-                              <span key={envOvr.name} className={`text-[10px] font-mono px-2 py-0.5 rounded border ${envOvr.enabled === false ? 'bg-status-failed/5 text-status-failed border-status-failed/20 line-through' : 'bg-surface-3 text-text-tertiary border-border/50'}`}>
-                                {envOvr.name}{envOvr.enabled === false ? ' (disabled)' : ''}{envOvr.schedule ? `: ${envOvr.schedule}` : ''}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+              </dl>
+            </Panel>
+
+            {rawEnvs.length > 0 && (
+              <Panel title="Image per environment" icon="image" bodyClassName="divide-y divide-border">
+                {rawEnvs.map((e: any) => {
+                  const env = typeof e === 'string' ? { name: e } : e
+                  const repo = env.image?.repository || app.spec?.image?.repository
+                  const tag = env.image?.tag || app.spec?.image?.tag || 'latest'
+                  return (
+                    <div key={env.name} className="flex items-center justify-between gap-3 px-5 py-2.5 min-h-[44px]">
+                      <span className="chip shrink-0">{env.name}</span>
+                      {repo ? <TechValue value={`${repo}:${tag}`} display={tag} className="justify-end" /> : <span className="text-text-tertiary">—</span>}
+                    </div>
+                  )
+                })}
+              </Panel>
+            )}
+
+            {app.spec?.cronjobs?.length > 0 && (
+              <Panel title="Cron jobs" icon="calendar" bodyClassName="divide-y divide-border">
+                {app.spec.cronjobs.map((cj: any) => (
+                  <div key={cj.name} className={`px-5 py-3 ${cj.enabled === false ? 'opacity-60' : ''}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-tech text-text-primary">{cj.name}</span>
+                      <span className="chip">{cj.schedule}</span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <span className="font-mono text-[12px] text-text-tertiary truncate" title={cj.command}>{cj.command}</span>
+                      {cj.resources?.size && <span className="chip">{cj.resources.size}</span>}
+                      {cj.enabled === false && <span className="chip text-status-failed">disabled</span>}
+                    </div>
+                    {cj.environments?.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {cj.environments.map((envOvr: any) => (
+                          <span key={envOvr.name} className={`chip ${envOvr.enabled === false ? 'line-through text-status-failed' : ''}`}>
+                            {envOvr.name}{envOvr.enabled === false ? ' (disabled)' : ''}{envOvr.schedule ? `: ${envOvr.schedule}` : ''}
+                          </span>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
-                </div>
-              )}
-            </section>
+                ))}
+              </Panel>
+            )}
+          </div>
           </div>
         </div>
       )}
@@ -1032,14 +972,14 @@ function EnvironmentRow({ env, envConfig, appEnvConfig, appImage, projectId, app
             </span>
           )}
           {envConfig?.autoDeploy && (
-            <span className="text-[11px] font-mono text-accent bg-accent/10 px-1.5 py-0.5 rounded">auto-deploy</span>
+            <span className="text-[11px] font-mono text-text-primary bg-surface-4 px-1.5 py-0.5 rounded">auto-deploy</span>
           )}
         </div>
         <div className="flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
           {role !== 'viewer' && (
             <button
               onClick={() => setEditing(!editing)}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
             >
               {editing ? 'Cancel' : 'Configure'}
             </button>
@@ -1048,7 +988,7 @@ function EnvironmentRow({ env, envConfig, appEnvConfig, appImage, projectId, app
             <button
               onClick={onRestart}
               disabled={restartPending}
-              className="text-xs text-text-tertiary hover:text-accent transition-colors"
+              className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
             >
               Restart
             </button>
@@ -1080,7 +1020,7 @@ function EnvironmentRow({ env, envConfig, appEnvConfig, appImage, projectId, app
                 type="checkbox"
                 checked={autoDeploy}
                 onChange={(e) => setAutoDeploy(e.target.checked)}
-                className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
               />
               <span className="text-xs text-text-secondary whitespace-nowrap">Auto-deploy on push</span>
             </label>
@@ -1601,7 +1541,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
   // than duplicated in each branch, which is how the two TLS checkboxes drifted apart before.
 
   return (
-    <form onSubmit={handleSubmit} className="card p-5 space-y-5 animate-slide-up">
+    <form onSubmit={handleSubmit} className="card p-5 space-y-5">
       <h3 className="section-title">Edit App</h3>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1681,7 +1621,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
               <button
                 type="button"
                 onClick={() => setRemoveAppDomain(v => !v)}
-                className={`text-xs whitespace-nowrap ${removeAppDomain ? 'text-text-tertiary hover:text-accent' : 'text-status-failed hover:text-red-300'}`}
+                className={`text-xs whitespace-nowrap ${removeAppDomain ? 'text-text-tertiary hover:text-text-primary' : 'text-status-failed hover:text-red-300'}`}
               >
                 {removeAppDomain ? 'Keep it' : 'Remove'}
               </button>
@@ -1788,7 +1728,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
             type="checkbox"
             checked={hcEnabled}
             onChange={(e) => setHcEnabled(e.target.checked)}
-            className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="label mb-0">Health Check</span>
         </label>
@@ -1847,7 +1787,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Volumes</label>
-          <button type="button" onClick={() => setVolumes(prev => [...prev, { name: '', mountPath: '', claimName: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setVolumes(prev => [...prev, { name: '', mountPath: '', claimName: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         <p className="text-[11px] text-text-tertiary mb-2">
           Mount existing PersistentVolumeClaims into the container.
@@ -1868,9 +1808,9 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
           <div className="space-y-3">
             {Object.entries(envConfigs).map(([envName, cfg]) => (
               <div key={envName} className="rounded-lg border border-border bg-surface-1 p-3">
-                <span className="text-sm font-mono text-accent">{envName}</span>
-                <div className="mt-3 mb-2 p-2.5 rounded-md border border-accent/20 bg-accent/5">
-                  <label className="text-xs font-medium text-accent">Image Tag</label>
+                <span className="text-sm font-mono text-text-primary">{envName}</span>
+                <div className="mt-3 mb-2 p-2.5 rounded-md border border-border-hover bg-surface-4">
+                  <label className="text-xs font-medium text-text-primary">Image Tag</label>
                   <div className="flex flex-col sm:flex-row gap-2 mt-1.5">
                     <div className="flex-1 min-w-0">
                       <ImageRepositoryInput
@@ -1905,7 +1845,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                           type="checkbox"
                           checked={cfg.tls}
                           onChange={e => setEnvConfigs(prev => ({ ...prev, [envName]: { ...prev[envName], tls: e.target.checked } }))}
-                          className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                          className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                         />
                         <span className="text-[10px] text-text-secondary">TLS</span>
                       </label>
@@ -1925,12 +1865,12 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                       <button
                         type="button"
                         onClick={() => setEnvConfigs(prev => ({ ...prev, [envName]: { ...prev[envName], domains: [...prev[envName].domains, ''] } }))}
-                        className="text-[10px] text-accent hover:text-accent-glow"
+                        className="text-[10px] text-text-primary hover:underline underline-offset-4"
                       >+ Add Domain</button>
                     </div>
                   </div>
                   {cfg.domains.length === 0 && (
-                    <p className="text-[10px] text-text-tertiary italic">
+                    <p className="text-[10px] text-text-tertiary">
                       {appDomain
                         ? `Falls back to the app-level domain: ${appDomain}`
                         : 'No domain configured — this environment gets no ingress unless a domain template is set.'}
@@ -1998,12 +1938,12 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                     <button
                       type="button"
                       onClick={() => setEnvConfigs(prev => ({ ...prev, [envName]: { ...prev[envName], redirectDomains: [...prev[envName].redirectDomains, ''] } }))}
-                      className="text-[10px] text-accent hover:text-accent-glow"
+                      className="text-[10px] text-text-primary hover:underline underline-offset-4"
                     >+ Add Redirect</button>
                   </div>
                   <p className="text-[10px] text-text-tertiary mb-1.5">Domains that 301-redirect to the primary domain. Works with Traefik and NGINX.</p>
                   {cfg.redirectDomains.length === 0 && (
-                    <p className="text-[10px] text-text-tertiary italic">No redirect domains configured</p>
+                    <p className="text-[10px] text-text-tertiary">No redirect domains configured</p>
                   )}
                   {cfg.redirectDomains.map((d, di) => (
                     <div key={di} className="flex gap-2 items-center mb-1.5">
@@ -2106,7 +2046,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                             ...prev,
                             [envName]: { ...prev[envName], cpuRequest: preset.cpu, cpuLimit: preset.cpuL, memoryRequest: preset.mem, memoryLimit: preset.memL }
                           }))}
-                          className="text-[10px] px-2 py-0.5 rounded bg-surface-2 text-text-tertiary hover:text-accent hover:bg-accent/10 transition-colors"
+                          className="text-[10px] px-2 py-0.5 rounded bg-surface-2 text-text-tertiary hover:text-text-primary hover:bg-surface-4 transition-colors"
                         >
                           {preset.label}
                         </button>
@@ -2126,7 +2066,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                     <input
                       type="checkbox" checked={cfg.autoscaleEnabled}
                       onChange={e => setEnvConfigs(prev => ({ ...prev, [envName]: { ...prev[envName], autoscaleEnabled: e.target.checked } }))}
-                      className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                      className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                     />
                     <span className="text-xs text-text-secondary">Autoscale</span>
                   </label>
@@ -2185,7 +2125,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
               type="checkbox"
               checked={sleepEnabled}
               onChange={(e) => setSleepEnabled(e.target.checked)}
-              className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+              className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
             />
             <span className="text-xs text-text-secondary">
               Allow this app to scale to zero
@@ -2201,7 +2141,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                     type="checkbox"
                     checked={autoSleep}
                     onChange={(e) => setAutoSleep(e.target.checked)}
-                    className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                    className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                   />
                   <span className="text-xs text-text-secondary">Sleep when idle</span>
                 </label>
@@ -2210,7 +2150,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                     type="checkbox"
                     checked={wakeOnTraffic}
                     onChange={(e) => setWakeOnTraffic(e.target.checked)}
-                    className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                    className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                   />
                   <span className="text-xs text-text-secondary">Wake on the next request</span>
                 </label>
@@ -2300,7 +2240,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="label mb-0">Git Source</label>
           {!gitRepo && (
-            <button type="button" onClick={() => setGitRepo('org/repo')} className="text-xs text-accent hover:text-accent-glow">+ Link Repository</button>
+            <button type="button" onClick={() => setGitRepo('org/repo')} className="text-xs text-text-primary hover:underline underline-offset-4">+ Link Repository</button>
           )}
         </div>
         {gitRepo && (
@@ -2341,7 +2281,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
                         }
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[10px] text-accent hover:underline"
+                        className="inline-flex items-center gap-1 text-[10px] text-text-primary hover:underline"
                       >
                         <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
@@ -2382,7 +2322,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
               )}
               <div className="flex items-end pb-1">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={gitAutoDeploy} onChange={e => setGitAutoDeploy(e.target.checked)} className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20" />
+                  <input type="checkbox" checked={gitAutoDeploy} onChange={e => setGitAutoDeploy(e.target.checked)} className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20" />
                   <span className="text-xs text-text-secondary">Auto-deploy on push</span>
                 </label>
               </div>
@@ -2410,10 +2350,10 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
               type="button"
               onClick={() => setBuildStrategy(opt.value)}
               className={`p-2.5 rounded-lg border text-center transition-all ${
-                buildStrategy === opt.value
-                  ? 'border-accent bg-accent/10 text-accent'
-                  : 'border-border bg-surface-1 text-text-secondary hover:border-text-tertiary'
-              }`}
+ buildStrategy === opt.value
+ ? 'border-accent bg-surface-4 text-text-primary'
+ : 'border-border bg-surface-1 text-text-secondary hover:border-text-tertiary'
+ }`}
             >
               <div className="text-xs font-mono font-medium">{opt.label}</div>
               <div className="text-[10px] text-text-tertiary mt-0.5">{opt.desc}</div>
@@ -2431,7 +2371,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Ingress Annotations</label>
-          <button type="button" onClick={() => setIngressAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setIngressAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         {ingressAnnotations.map((a, i) => {
           // The issuer has a dedicated control. Typed here it would be dropped on save,
@@ -2463,7 +2403,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Custom Labels</label>
-          <button type="button" onClick={() => setLabels(prev => [...prev, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setLabels(prev => [...prev, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         {labels.map((l, i) => (
           <div key={i} className="flex gap-2 mb-2">
@@ -2477,7 +2417,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Custom Annotations</label>
-          <button type="button" onClick={() => setAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         {annotations.map((a, i) => (
           <div key={i} className="flex gap-2 mb-2">
@@ -2680,7 +2620,7 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
       </div>
 
       {showAdd && (
-        <form onSubmit={handleSubmit} className="card p-5 space-y-4 animate-slide-up">
+        <form onSubmit={handleSubmit} className="card p-5 space-y-4">
           <h3 className="section-title">{editingIndex !== null ? 'Edit Cron Job' : 'Add Cron Job'}</h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
@@ -2744,7 +2684,7 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
                   type="checkbox"
                   checked={enabled}
                   onChange={e => setEnabled(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                 />
                 <span className="text-xs text-text-secondary">Enabled</span>
               </label>
@@ -2780,7 +2720,7 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
               </div>
               {envOverrides.map((eo, ei) => (
                 <div key={eo.name} className="flex items-center gap-3 mb-1.5 pl-2">
-                  <span className="text-xs font-mono text-accent w-24">{eo.name}</span>
+                  <span className="text-xs font-mono text-text-primary w-24">{eo.name}</span>
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -2790,7 +2730,7 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
                         u[ei].enabled = e.target.checked
                         setEnvOverrides(u)
                       }}
-                      className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                      className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                     />
                     <span className="text-[11px] text-text-tertiary">Enabled</span>
                   </label>
@@ -2854,10 +2794,10 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-3">
-                      <span className="text-sm font-mono text-accent">{cj.name}</span>
+                      <span className="text-sm font-mono text-text-primary">{cj.name}</span>
                       <span className="text-[11px] font-mono text-text-tertiary bg-surface-3 px-2 py-0.5 rounded">{cj.schedule}</span>
                       {cj.enabled === false && (
-                        <span className="text-[10px] uppercase tracking-wide text-status-failed bg-status-failed/5 border border-status-failed/20 px-1.5 py-0.5 rounded">Disabled</span>
+                        <span className="text-[12px] text-status-failed bg-status-failed/5 border border-status-failed/20 px-1.5 py-0.5 rounded">Disabled</span>
                       )}
                       {cj.resources?.size && (
                         <span className="text-[10px] text-text-tertiary bg-surface-3 px-1.5 py-0.5 rounded">{cj.resources.size}</span>
@@ -2924,13 +2864,13 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
                         triggerMutation.mutate({ name: cj.name, env: triggerEnv })
                     }}
                     disabled={triggerMutation.isPending || !triggerEnv}
-                    className="text-xs text-accent hover:text-accent-glow transition-colors opacity-0 group-hover:opacity-100 whitespace-nowrap"
+                    className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors opacity-0 group-hover:opacity-100 whitespace-nowrap"
                   >
                     {triggerMutation.isPending ? 'Running...' : 'Run Now'}
                   </button>
                   <button
                     onClick={() => startEdit(i)}
-                    className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+                    className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
                   >
                     Edit
                   </button>
@@ -2938,7 +2878,7 @@ function AppCronjobs({ appId, app, environments }: { appId: string; app: any; en
                     onClick={() => handleToggleEnabled(i)}
                     disabled={mutation.isPending}
                     title={cj.enabled === false ? 'Resume scheduling' : 'Stop scheduling without deleting'}
-                    className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+                    className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
                   >
                     {cj.enabled === false ? 'Enable' : 'Disable'}
                   </button>
@@ -3005,7 +2945,7 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
             {environments.map(e => <option key={e} value={e}>{e}</option>)}
           </select>
           {role !== 'viewer' && data?.ingressFound && (
-            <button onClick={() => setEditing(!editing)} className="text-[11px] text-accent hover:text-accent-glow">
+            <button onClick={() => setEditing(!editing)} className="text-[11px] text-text-primary hover:underline underline-offset-4">
               {editing ? 'Cancel' : 'Configure'}
             </button>
           )}
@@ -3131,13 +3071,13 @@ function PodFileBrowser({ appId, environments, selectedEnv, onEnvChange }: { app
           <div className="card overflow-hidden">
             {/* Breadcrumbs */}
             <div className="px-3 py-2 border-b border-border bg-surface-1 flex items-center gap-1 text-[11px] font-mono overflow-x-auto">
-              <button onClick={() => navigateTo('/')} className="text-accent hover:underline">/</button>
+              <button onClick={() => navigateTo('/')} className="text-text-primary hover:underline">/</button>
               {pathParts.map((part, i) => (
                 <span key={i} className="flex items-center gap-1">
                   <span className="text-text-tertiary">/</span>
                   <button
                     onClick={() => navigateTo('/' + pathParts.slice(0, i + 1).join('/') + '/')}
-                    className="text-accent hover:underline"
+                    className="text-text-primary hover:underline"
                   >{part}</button>
                 </span>
               ))}
@@ -3163,7 +3103,7 @@ function PodFileBrowser({ appId, environments, selectedEnv, onEnvChange }: { app
                       setEditing(false)
                     }
                   }}
-                  className={`w-full text-left px-3 py-1.5 text-xs font-mono hover:bg-surface-1 flex items-center gap-2 ${selectedFile === currentPath + f.name ? 'bg-accent/10 text-accent' : 'text-text-secondary'}`}
+                  className={`w-full text-left px-3 py-1.5 text-xs font-mono hover:bg-surface-1 flex items-center gap-2 ${selectedFile === currentPath + f.name ? 'bg-surface-4 text-text-primary' : 'text-text-secondary'}`}
                 >
                   <span>{f.isDir ? '📁' : '📄'}</span>
                   <span className="truncate">{f.name}</span>
@@ -3190,7 +3130,7 @@ function PodFileBrowser({ appId, environments, selectedEnv, onEnvChange }: { app
                         <button
                           onClick={() => writeMutation.mutate()}
                           disabled={writeMutation.isPending}
-                          className="text-[11px] text-accent hover:text-accent-glow"
+                          className="text-[11px] text-text-primary hover:underline underline-offset-4"
                         >
                           {writeMutation.isPending ? 'Saving...' : 'Save'}
                         </button>
@@ -3199,7 +3139,7 @@ function PodFileBrowser({ appId, environments, selectedEnv, onEnvChange }: { app
                         </button>
                       </>
                     ) : (
-                      <button onClick={() => setEditing(true)} className="text-[11px] text-text-tertiary hover:text-accent">
+                      <button onClick={() => setEditing(true)} className="text-[11px] text-text-tertiary hover:text-text-primary">
                         Edit
                       </button>
                     )}
@@ -3246,7 +3186,7 @@ function CloneAppModal({ appName, isPending, error, onClone, onClose }: {
   })
 
   return (
-    <div className="card p-5 animate-slide-up">
+    <div className="card p-5">
       <h3 className="section-title mb-4">Clone App</h3>
       <p className="text-xs text-text-tertiary mb-4">
         Create a copy of <span className="font-mono text-text-secondary">{appName}</span> with the same configuration.
@@ -3368,11 +3308,11 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-mono tracking-wider uppercase text-text-secondary">Builds</h3>
+        <h3 className="text-sm text-text-secondary">Builds</h3>
         {role !== 'viewer' && (
           <button
             onClick={() => setShowTrigger(!showTrigger)}
-            className="px-3 py-1.5 text-xs font-mono bg-accent text-white rounded hover:bg-accent/80 transition-colors"
+            className="btn-primary btn-sm"
           >
             Trigger Build
           </button>
@@ -3418,7 +3358,7 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
             <button
               onClick={() => triggerMutation.mutate()}
               disabled={triggerMutation.isPending || !buildEnv}
-              className="px-4 py-1.5 text-xs font-mono bg-accent text-white rounded hover:bg-accent/80 transition-colors disabled:opacity-50"
+              className="btn-primary btn-sm"
             >
               {triggerMutation.isPending ? 'Starting...' : 'Start Build'}
             </button>
@@ -3452,8 +3392,8 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
               key={b.id}
               onClick={() => setSelectedBuild(selectedBuild === b.id ? null : b.id)}
               className={`card p-3 cursor-pointer hover:bg-surface-secondary/50 transition-colors ${
-                selectedBuild === b.id ? 'ring-1 ring-accent' : ''
-              }`}
+ selectedBuild === b.id ? 'ring-1 ring-accent' : ''
+ }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
@@ -3510,7 +3450,7 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
 
       <div className="mt-6">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-sm font-mono tracking-wider uppercase text-text-secondary">Deployment History</h3>
+          <h3 className="text-sm text-text-secondary">Deployment History</h3>
           <select
             value={historyEnvFilter}
             onChange={(e) => setHistoryEnvFilter(e.target.value)}
@@ -3544,7 +3484,7 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
                       )}
                     </div>
                     {d.environment && (
-                      <span className="text-[10px] font-mono text-accent bg-accent/10 px-1.5 py-0.5 rounded">{d.environment}</span>
+                      <span className="text-[10px] font-mono text-text-primary bg-surface-4 px-1.5 py-0.5 rounded">{d.environment}</span>
                     )}
                   </div>
                   <div className="flex items-center gap-3">
@@ -3560,7 +3500,7 @@ function AppBuilds({ appId, environments, gitRepo, deployments, role, onRollback
                             if (env) onRollback(d.version, env)
                           }
                         }}
-                        className="text-xs text-text-tertiary hover:text-accent transition-colors opacity-0 group-hover:opacity-100"
+                        className="text-xs text-text-tertiary hover:text-text-primary transition-colors opacity-0 group-hover:opacity-100"
                       >
                         Rollback
                       </button>
@@ -3706,7 +3646,7 @@ function AppCostCard({ appId }: { appId: string }) {
   return (
     <div className="bg-surface-1 border border-border rounded-lg p-4">
       <div className="flex items-baseline justify-between mb-3">
-        <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider">Cost</h4>
+        <h4 className="text-[12px] text-text-tertiary">Cost</h4>
         <span className="text-[10px] text-text-tertiary">last 30 days</span>
       </div>
 
@@ -3741,7 +3681,7 @@ function AppCostCard({ appId }: { appId: string }) {
         <p className="text-[10px] text-text-tertiary mt-3">
           Estimated at default rates.{' '}
           {isAdmin
-            ? <><Link to="/settings?tab=cost" className="text-accent hover:text-accent-glow">Set your node's monthly cost</Link> to price this cluster.</>
+            ? <><Link to="/settings?tab=cost" className="text-text-primary hover:underline underline-offset-4">Set your node's monthly cost</Link> to price this cluster.</>
             : <>Ask an admin to set this cluster's node cost in Settings.</>}
         </p>
       )}
@@ -3799,7 +3739,7 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
 
       {env && isLoading && (
         <div className="flex items-center justify-center py-8">
-          <svg className="w-5 h-5 animate-spin text-accent" fill="none" viewBox="0 0 24 24">
+          <svg className="w-5 h-5 animate-spin text-text-primary" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
@@ -3823,7 +3763,7 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
           {/* Resource usage summary */}
           {data.summary && (
             <div className="bg-surface-1 border border-border rounded-lg p-4">
-              <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-3">Resource Usage</h4>
+              <h4 className="text-[12px] text-text-tertiary mb-3">Resource Usage</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
@@ -3872,14 +3812,14 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
             <div className={`bg-surface-1 border border-border rounded-lg p-4 ${metricsExpanded ? 'fixed inset-4 z-50 overflow-auto' : ''}`}>
               {metricsExpanded && <div className="fixed inset-0 bg-black/60 -z-10" onClick={() => setMetricsExpanded(false)} />}
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider">Historical Metrics</h4>
+                <h4 className="text-[12px] text-text-tertiary">Historical Metrics</h4>
                 <div className="flex items-center gap-3">
                   <div className="flex gap-1">
                     {(['1h', '6h', '24h', '7d'] as const).map((r) => (
                       <button
                         key={r}
                         onClick={() => setPromRange(r)}
-                        className={`px-2 py-0.5 text-[10px] font-mono rounded ${promRange === r ? 'bg-accent text-white' : 'bg-surface-2 text-text-tertiary hover:text-text-secondary'}`}
+                        className={`h-7 px-2.5 text-meta font-medium rounded-badge ${promRange === r ? 'bg-surface-4 text-text-primary border border-border-hover' : 'bg-surface-2 text-text-tertiary hover:text-text-secondary'}`}
                       >
                         {r}
                       </button>
@@ -3887,7 +3827,7 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                   </div>
                   <button
                     onClick={() => setMetricsExpanded(!metricsExpanded)}
-                    className="text-text-tertiary hover:text-accent transition-colors"
+                    className="text-text-tertiary hover:text-text-primary transition-colors"
                     title={metricsExpanded ? 'Collapse' : 'Expand'}
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -3901,16 +3841,16 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                 </div>
               </div>
               <div className={`grid ${metricsExpanded ? 'grid-cols-1 md:grid-cols-2 gap-6' : 'grid-cols-1 md:grid-cols-2 gap-4'}`}>
-                <PrometheusChart appId={appId} env={env} metric="cpu" range={promRange} label="CPU Usage" unit="cores" color="#6366f1" expanded={metricsExpanded} />
-                <PrometheusChart appId={appId} env={env} metric="memory" range={promRange} label="Memory Usage" unit="bytes" color="#06b6d4" expanded={metricsExpanded} />
-                <PrometheusChart appId={appId} env={env} metric="network_rx" range={promRange} label="Network Receive" unit="bytes/s" color="#10b981" expanded={metricsExpanded} />
-                <PrometheusChart appId={appId} env={env} metric="network_tx" range={promRange} label="Network Transmit" unit="bytes/s" color="#f59e0b" expanded={metricsExpanded} />
+                <PrometheusChart appId={appId} env={env} metric="cpu" range={promRange} label="CPU Usage" unit="cores" color="#FF9500" expanded={metricsExpanded} />
+                <PrometheusChart appId={appId} env={env} metric="memory" range={promRange} label="Memory Usage" unit="bytes" color="#FF9500" expanded={metricsExpanded} />
+                <PrometheusChart appId={appId} env={env} metric="network_rx" range={promRange} label="Network Receive" unit="bytes/s" color="#FF9500" expanded={metricsExpanded} />
+                <PrometheusChart appId={appId} env={env} metric="network_tx" range={promRange} label="Network Transmit" unit="bytes/s" color="#FF9500" expanded={metricsExpanded} />
               </div>
               {promStatus?.httpAvailable ? (
                 <div className={`grid ${metricsExpanded ? 'grid-cols-1 md:grid-cols-3 gap-6' : 'grid-cols-1 md:grid-cols-3 gap-4'} mt-4`}>
-                  <PrometheusChart appId={appId} env={env} metric="http_rate" range={promRange} label="Request Rate" unit="req/s" color="#8b5cf6" expanded={metricsExpanded} />
-                  <PrometheusChart appId={appId} env={env} metric="http_errors" range={promRange} label="Error Rate" unit="%" color="#ef4444" expanded={metricsExpanded} />
-                  <PrometheusChart appId={appId} env={env} metric="http_latency_p95" range={promRange} label="Latency (p95)" unit="s" color="#f97316" expanded={metricsExpanded} />
+                  <PrometheusChart appId={appId} env={env} metric="http_rate" range={promRange} label="Request Rate" unit="req/s" color="#FF9500" expanded={metricsExpanded} />
+                  <PrometheusChart appId={appId} env={env} metric="http_errors" range={promRange} label="Error Rate" unit="%" color="#F87171" expanded={metricsExpanded} />
+                  <PrometheusChart appId={appId} env={env} metric="http_latency_p95" range={promRange} label="Latency (p95)" unit="s" color="#FF9500" expanded={metricsExpanded} />
                 </div>
               ) : (
                 <div className="mt-4 px-3 py-2 bg-surface-2/50 rounded-lg">
@@ -3927,7 +3867,7 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
           {/* Autoscaling info */}
           {data.autoscaling && data.autoscaling.maxReplicas && (
             <div className="bg-surface-1 border border-border rounded-lg p-4">
-              <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-3">Autoscaling (HPA)</h4>
+              <h4 className="text-[12px] text-text-tertiary mb-3">Autoscaling (HPA)</h4>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <p className="text-[10px] text-text-tertiary mb-0.5">Min Replicas</p>
@@ -3965,18 +3905,18 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
           {/* Pod table */}
           {data.pods?.length > 0 && (
             <div>
-              <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-2">Pods</h4>
+              <h4 className="text-[12px] text-text-tertiary mb-2">Pods</h4>
               <div className="border border-border rounded-lg overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-surface-1 border-b border-border">
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Pod</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Status</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Restarts</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">CPU</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Memory</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Age</th>
-                      <th className="text-left px-4 py-2.5 text-text-tertiary font-mono font-medium uppercase tracking-wider text-[10px]">Node</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Pod</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Status</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Restarts</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">CPU</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Memory</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Age</th>
+                      <th className="text-left px-4 py-2.5 text-text-tertiary font-medium text-[12px]">Node</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -3990,10 +3930,10 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                           <td className="px-4 py-2.5 font-mono text-text-secondary">
                             <div className="flex items-center gap-2">
                               <span className={`inline-block w-1.5 h-1.5 rounded-full ${
-                                pod.ready ? 'bg-status-running' :
-                                pod.status === 'Failed' ? 'bg-status-failed' :
-                                'bg-status-pending'
-                              }`} />
+ pod.ready ? 'bg-status-running' :
+ pod.status === 'Failed' ? 'bg-status-failed' :
+ 'bg-status-pending'
+ }`} />
                               <span className="truncate max-w-[180px]" title={pod.name}>{pod.name}</span>
                               {pod.containers?.length > 1 && (
                                 <span className="text-[10px] text-text-tertiary bg-surface-2 px-1.5 py-0.5 rounded">{pod.containers.length}c</span>
@@ -4002,10 +3942,10 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                           </td>
                           <td className="px-4 py-2.5">
                             <span className={`${
-                              pod.status === 'Running' ? 'text-status-running' :
-                              pod.status === 'Failed' ? 'text-status-failed' :
-                              'text-status-pending'
-                            }`}>{pod.status}</span>
+ pod.status === 'Running' ? 'text-status-running' :
+ pod.status === 'Failed' ? 'text-status-failed' :
+ 'text-status-pending'
+ }`}>{pod.status}</span>
                           </td>
                           <td className="px-4 py-2.5">
                             <span className={pod.restarts > 0 ? 'text-status-failed' : 'text-text-tertiary'}>
@@ -4039,7 +3979,7 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                             <td colSpan={7} className="px-0 py-0">
                               <div className="bg-surface-1/50 border-t border-border-subtle">
                                 <div className="px-6 py-2">
-                                  <p className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-1.5">
+                                  <p className="text-[12px] text-text-tertiary mb-1.5">
                                     Containers ({pod.containers.length})
                                     {pod.ip && <span className="ml-3 normal-case tracking-normal">IP: {pod.ip}</span>}
                                   </p>
@@ -4048,10 +3988,10 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
                                       <div key={ctr.name} className="flex items-center gap-4 text-[11px]">
                                         <div className="flex items-center gap-1.5 min-w-[120px]">
                                           <span className={`inline-block w-1.5 h-1.5 rounded-full ${
-                                            ctr.ready ? 'bg-status-running' :
-                                            ctr.state === 'running' ? 'bg-status-pending' :
-                                            'bg-status-failed'
-                                          }`} />
+ ctr.ready ? 'bg-status-running' :
+ ctr.state === 'running' ? 'bg-status-pending' :
+ 'bg-status-failed'
+ }`} />
                                           <span className="font-mono text-text-primary">{ctr.name}</span>
                                         </div>
                                         <span className="text-text-tertiary font-mono truncate max-w-[200px]" title={ctr.image}>{ctr.image}</span>
@@ -4087,12 +4027,12 @@ function AppMetrics({ appId, environments, selectedEnv, onEnvChange }: { appId: 
 function MetricCard({ label, value, total, ok }: { label: string; value: any; total?: number; ok?: boolean }) {
   return (
     <div className="bg-surface-1 border border-border rounded-lg px-4 py-3 text-center">
-      <p className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-1">{label}</p>
-      <p className={`text-lg font-display font-bold ${
-        ok === true ? 'text-status-running' :
-        ok === false ? 'text-status-failed' :
-        'text-text-primary'
-      }`}>
+      <p className="text-[12px] text-text-tertiary mb-1">{label}</p>
+      <p className={`text-lg font-bold ${
+ ok === true ? 'text-status-running' :
+ ok === false ? 'text-status-failed' :
+ 'text-text-primary'
+ }`}>
         {value}{total !== undefined ? <span className="text-xs text-text-tertiary font-normal">/{total}</span> : null}
       </p>
     </div>
@@ -4158,7 +4098,7 @@ function PrometheusChart({ appId, env, metric, range: timeRange, label, unit, co
 
   return (
     <div className="bg-surface-2/50 rounded-lg p-3">
-      <p className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-2">{label}</p>
+      <p className="text-[12px] text-text-tertiary mb-2">{label}</p>
       {isLoading && (
         <div style={{ height: chartHeight }} className="flex items-center justify-center">
           <svg className="w-4 h-4 animate-spin text-text-tertiary" fill="none" viewBox="0 0 24 24">
@@ -4182,8 +4122,8 @@ function PrometheusChart({ appId, env, metric, range: timeRange, label, unit, co
           <AreaChart data={chartData}>
             <defs>
               <linearGradient id={`grad-${metric}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor={color} stopOpacity={0.3} />
-                <stop offset="95%" stopColor={color} stopOpacity={0} />
+                <stop offset="0%" stopColor={color} stopOpacity={0.08} />
+                <stop offset="100%" stopColor={color} stopOpacity={0.08} />
               </linearGradient>
             </defs>
             <XAxis
@@ -4194,20 +4134,22 @@ function PrometheusChart({ appId, env, metric, range: timeRange, label, unit, co
                 const d = new Date(ts * 1000)
                 return timeRange === '7d' ? `${d.getMonth()+1}/${d.getDate()}` : `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
               }}
-              tick={{ fontSize: 9, fill: '#6b7280' }}
+              tick={{ fontSize: 11, fill: '#858585', fontFamily: 'Geist Mono Variable, monospace' }}
               axisLine={false}
               tickLine={false}
               minTickGap={40}
             />
             <YAxis
               tickFormatter={(v: number) => formatMetricValue(v, unit)}
-              tick={{ fontSize: 9, fill: '#6b7280' }}
+              tick={{ fontSize: 11, fill: '#858585', fontFamily: 'Geist Mono Variable, monospace' }}
               axisLine={false}
               tickLine={false}
               width={50}
             />
             <Tooltip
-              contentStyle={{ backgroundColor: '#1a1a2e', border: '1px solid #2a2a4a', borderRadius: '6px', fontSize: '11px' }}
+              contentStyle={{ backgroundColor: '#141414', border: '1px solid #242424', borderRadius: '8px', fontSize: '12px', color: '#FAFAFA' }}
+              labelStyle={{ color: '#A3A3A3' }}
+              cursor={{ stroke: '#3A3A3A' }}
               labelFormatter={(ts: number) => new Date(ts * 1000).toLocaleString()}
               formatter={(value: number) => [formatMetricValue(value, unit), label]}
             />
@@ -4276,7 +4218,7 @@ function SharedSecretBindings({ appId, projectId, environments }: { appId: strin
 
       {boundItems.length > 0 && (
         <div className="space-y-2 mb-4">
-          <label className="text-[11px] text-text-tertiary font-mono uppercase tracking-wider">Bound</label>
+          <label className="text-[12px] text-text-tertiary">Bound</label>
           {boundItems.map((binding) => {
             const secret = available?.items?.find((s: any) => s.name === binding.name)
             return (
@@ -4312,7 +4254,7 @@ function SharedSecretBindings({ appId, projectId, environments }: { appId: strin
                 </div>
                 <div className="flex flex-wrap gap-1.5 ml-10">
                   {binding.environments.map((env) => (
-                    <span key={env} className="inline-flex items-center gap-1 px-2 py-0.5 bg-accent/10 text-accent rounded text-[11px] font-mono">
+                    <span key={env} className="inline-flex items-center gap-1 px-2 py-0.5 bg-surface-4 text-text-primary rounded text-[11px] font-mono">
                       {env}
                       <button
                         onClick={() => unbindMutation.mutate({ name: binding.name, environment: env })}
@@ -4333,7 +4275,7 @@ function SharedSecretBindings({ appId, projectId, environments }: { appId: strin
 
       {(unbound.length > 0 || partiallyBound.length > 0) && (
         <div className="space-y-2">
-          <label className="text-[11px] text-text-tertiary font-mono uppercase tracking-wider">Available</label>
+          <label className="text-[12px] text-text-tertiary">Available</label>
           {[...unbound, ...partiallyBound]
             .filter((s: any, i: number, arr: any[]) => arr.findIndex((x: any) => x.name === s.name) === i)
             .map((s: any) => {
@@ -4372,7 +4314,7 @@ function SharedSecretBindings({ appId, projectId, environments }: { appId: strin
                     <button
                       onClick={() => selectedEnv && bindMutation.mutate({ name: s.name, environment: selectedEnv })}
                       disabled={bindMutation.isPending || !selectedEnv}
-                      className="text-xs text-accent hover:text-accent-glow transition-colors"
+                      className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors"
                     >
                       Bind
                     </button>
@@ -4477,7 +4419,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
                 setShowAdd(false)
                 setShowEnvImport(false)
               }}
-              className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+              className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
             >
               {editMode ? 'Cancel Edit' : 'Edit Values'}
             </button>
@@ -4488,7 +4430,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
               setShowAdd(false)
               setEditMode(false)
             }}
-            className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
           >
             {showEnvImport ? 'Cancel' : 'Import .env'}
           </button>
@@ -4498,7 +4440,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
               setEditMode(false)
               setShowEnvImport(false)
             }}
-            className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
           >
             + Add Variables
           </button>
@@ -4528,7 +4470,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
       )}
 
       {editMode && (
-        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up">
+        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3">
           <div>
             <label className="label">Update Values</label>
             <p className="text-[11px] text-text-tertiary mb-2">Edit values for existing variables. All keys will be saved.</p>
@@ -4564,14 +4506,14 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
       )}
 
       {showEnvImport && (
-        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up">
+        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3">
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="label mb-0">Import .env File</label>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+                className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
               >
                 Upload file
               </button>
@@ -4629,7 +4571,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
             newKeys.forEach((kv) => { if (kv.key) varData[kv.key] = kv.value })
             addMutation.mutate(varData)
           }}
-          className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up"
+          className="bg-surface-1 border border-border rounded-lg p-4 space-y-3"
         >
           <div>
             <label className="label">Key-Value Pairs</label>
@@ -4661,7 +4603,7 @@ function EnvVarsSection({ appId, env }: { appId: string; env: string }) {
                 </div>
               ))}
             </div>
-            <button type="button" onClick={() => setNewKeys([...newKeys, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow transition-colors mt-2 font-mono">
+            <button type="button" onClick={() => setNewKeys([...newKeys, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono">
               + Add another
             </button>
           </div>
@@ -4789,7 +4731,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
                 setShowEnvImport(false)
                 setRevealed(null)
               }}
-              className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+              className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
             >
               {editMode ? 'Cancel Edit' : 'Edit Values'}
             </button>
@@ -4801,7 +4743,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
               setEditMode(false)
               setRevealed(null)
             }}
-            className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
           >
             {showEnvImport ? 'Cancel' : 'Import .env'}
           </button>
@@ -4812,7 +4754,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
               setShowEnvImport(false)
               setRevealed(null)
             }}
-            className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
           >
             + Add Keys
           </button>
@@ -4820,7 +4762,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
             <button
               onClick={handleReveal}
               disabled={revealLoading}
-              className="text-xs text-accent hover:text-accent-glow transition-colors font-mono disabled:opacity-60"
+              className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono disabled:opacity-60"
             >
               {revealLoading ? 'Loading...' : 'Reveal'}
             </button>
@@ -4828,7 +4770,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
           {revealed && (
             <button
               onClick={() => setRevealed(null)}
-              className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+              className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
             >
               Hide
             </button>
@@ -4873,7 +4815,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
       )}
 
       {editMode && (
-        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up">
+        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3">
           <div>
             <label className="label">Update Values</label>
             <p className="text-[11px] text-text-tertiary mb-2">Enter new values for existing keys. Only keys with values will be updated.</p>
@@ -4910,14 +4852,14 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
       )}
 
       {showEnvImport && (
-        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up">
+        <div className="bg-surface-1 border border-border rounded-lg p-4 space-y-3">
           <div>
             <div className="flex items-center justify-between mb-2">
               <label className="label mb-0">Import .env File</label>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="text-xs text-accent hover:text-accent-glow transition-colors font-mono"
+                className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors font-mono"
               >
                 Upload file
               </button>
@@ -4975,7 +4917,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
             newKeys.forEach((kv) => { if (kv.key) secretData[kv.key] = kv.value })
             addMutation.mutate(secretData)
           }}
-          className="bg-surface-1 border border-border rounded-lg p-4 space-y-3 animate-slide-up"
+          className="bg-surface-1 border border-border rounded-lg p-4 space-y-3"
         >
           <div>
             <label className="label">Key-Value Pairs</label>
@@ -5008,7 +4950,7 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
                 </div>
               ))}
             </div>
-            <button type="button" onClick={() => setNewKeys([...newKeys, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow transition-colors mt-2 font-mono">
+            <button type="button" onClick={() => setNewKeys([...newKeys, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono">
               + Add another
             </button>
           </div>
@@ -5030,56 +4972,62 @@ function EnvSecrets({ appId, env, projectId }: { appId: string; env: string; pro
 function InfoItem({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
-      <p className="text-[11px] font-mono text-text-tertiary uppercase tracking-wider mb-1">{label}</p>
+      <p className="text-meta text-text-tertiary mb-1">{label}</p>
       {children}
     </div>
   )
 }
 
-function ConfigItem({ label, value, mono, accent }: { label: string; value?: any; mono?: boolean; accent?: boolean }) {
-  const display = value ?? '—'
+function ConfigItem({ label, value, mono, copy }: { label: string; value?: any; mono?: boolean; accent?: boolean; copy?: boolean }) {
+  const has = value !== undefined && value !== null && value !== ''
   return (
-    <div className="flex items-center justify-between py-1.5">
-      <span className="text-xs text-text-tertiary">{label}</span>
-      <span className={`text-xs ${accent ? 'text-accent' : 'text-text-secondary'} ${mono ? 'font-mono' : ''}`}>
-        {display}
-      </span>
+    <div className="flex items-center justify-between gap-4 py-2.5 min-h-[40px]">
+      <dt className="text-meta text-text-tertiary shrink-0">{label}</dt>
+      <dd className={`min-w-0 flex items-center gap-1 text-right ${mono ? 'font-mono text-tech' : 'text-body'} ${has ? 'text-text-primary' : 'text-text-tertiary'}`}>
+        <span className="truncate" title={has ? String(value) : undefined}>{has ? value : '—'}</span>
+        {copy && has && <CopyButton value={String(value)} label={`Copy ${label.toLowerCase()}`} />}
+      </dd>
     </div>
   )
 }
 
-function StatusBadge({ phase }: { phase?: string }) {
-  const p = phase || 'Pending'
-  const styles =
-    p === 'Running'
-      ? 'bg-status-running-bg text-status-running border border-status-running/10'
-      : p === 'Failed' || p === 'CrashLoopBackOff'
-      ? 'bg-status-failed-bg text-status-failed border border-status-failed/10'
-      : p === 'Degraded'
-      ? 'bg-status-degraded-bg text-status-degraded border border-status-degraded/10'
-      : p === 'Sleeping' || p === 'Stopped'
-      ? 'bg-status-sleeping-bg text-status-sleeping border border-status-sleeping/10'
-      : p === 'Deploying'
-      ? 'bg-status-pending-bg text-status-pending border border-status-pending/10'
-      : 'bg-status-pending-bg text-status-pending border border-status-pending/10'
-
+function SummaryCell({ label, children, className = '', title }: { label: string; children: React.ReactNode; className?: string; title?: string }) {
   return (
-    <span className={`status-badge ${styles}`}>
-      {p === 'Running' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
-      {p === 'Deploying' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
-      {p}
-    </span>
+    <div className={`px-4 py-3.5 min-w-0 ${className}`} title={title}>
+      <p className="text-meta text-text-tertiary">{label}</p>
+      <div className="mt-1 text-body font-medium text-text-primary min-w-0 truncate">{children}</div>
+    </div>
   )
 }
 
-function Spinner() {
+/** Short tag with copy, expandable to the full reference (PRD §5). */
+function ImageRef({ value }: { value: string }) {
+  const [expanded, setExpanded] = useState(false)
   return (
-    <div className="flex items-center justify-center py-20">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
+    <div className="flex items-start gap-1 min-w-0">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        title={expanded ? 'Show tag only' : 'Show full reference'}
+        className={`min-w-0 text-left font-mono text-tech text-text-primary hover:underline underline-offset-4 decoration-border-strong ${expanded ? 'break-all whitespace-normal' : 'truncate'}`}
+      >
+        {expanded ? value : imageTag(value)}
+      </button>
+      <CopyButton value={value} label="Copy image reference" className="-my-1" />
+    </div>
+  )
+}
+
+function DnsRow({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center gap-x-3 min-h-[28px] py-0.5">
+      <dt className={`sm:w-28 shrink-0 text-meta text-text-tertiary ${label ? '' : 'hidden sm:block'}`}>{label}</dt>
+      <dd className="min-w-0 flex items-center gap-1">
+        <code className="font-mono text-tech text-text-primary select-all break-all">{value}</code>
+        {note && <span className="font-mono text-[12px] text-text-tertiary">{note}</span>}
+        <CopyButton value={value} label={`Copy ${value}`} />
+      </dd>
     </div>
   )
 }
@@ -5132,7 +5080,7 @@ function ScheduledDeploymentsTab({ appId, projectId, environments, pullSecret, a
 
   const statusColors: Record<string, string> = {
     pending: 'text-status-pending bg-status-pending/10',
-    running: 'text-accent bg-accent/10',
+    running: 'text-text-primary bg-surface-4',
     completed: 'text-status-running bg-status-running/10',
     failed: 'text-status-failed bg-status-failed/10',
     cancelled: 'text-text-tertiary bg-surface-3',
@@ -5142,13 +5090,13 @@ function ScheduledDeploymentsTab({ appId, projectId, environments, pullSecret, a
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 className="section-title">Scheduled Deployments</h3>
-        <button onClick={() => setShowForm(!showForm)} className="text-xs text-accent hover:text-accent-glow transition-colors">
+        <button onClick={() => setShowForm(!showForm)} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors">
           {showForm ? 'Cancel' : '+ Schedule Deploy'}
         </button>
       </div>
 
       {showForm && (
-        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-4 space-y-3 animate-slide-up">
+        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-4 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="label">Environment</label>

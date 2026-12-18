@@ -11,6 +11,7 @@ import { BackupCodes } from '../components/MFAChallenge'
 import SSLProvidersSection from '../components/SSLProviders'
 import SecuritySection from '../components/SecuritySection'
 import CostSettings from '../components/CostSettings'
+import { PageHeader, Spinner, TabBar } from '../components/ui'
 
 const SETTINGS_TABS = ['general', 'teams', 'users', 'roles', 'audit', 'webhooks', 'integrations', 'ssl', 'security', 'cost', 'system'] as const
 type SettingsTab = typeof SETTINGS_TABS[number]
@@ -46,23 +47,9 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-text-secondary">Manage your profile, teams, access, and integrations.</p>
+      <PageHeader title="Settings" meta="Manage your profile, teams, access and integrations." />
 
-      <div className="flex border-b border-border overflow-x-auto scrollbar-none">
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            onClick={() => setActiveTab(tab.key)}
-            className={`shrink-0 whitespace-nowrap px-3 md:px-5 py-3 text-xs font-mono tracking-wider uppercase transition-colors ${
-              activeTab === tab.key
-                ? 'text-accent border-b-2 border-accent'
-                : 'text-text-tertiary hover:text-text-secondary'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      <TabBar label="Settings sections" tabs={tabs as any} active={activeTab as any} onChange={(k: any) => setActiveTab(k)} />
 
       {activeTab === 'general' && (
         <div className="space-y-8">
@@ -425,7 +412,7 @@ function CreateTeamForm({ onClose }: { onClose: () => void }) {
   return (
     <form
       onSubmit={(e) => { e.preventDefault(); mutation.mutate() }}
-      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 animate-slide-up mb-4"
+      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 mb-4"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -488,12 +475,12 @@ function TeamMembers({ teamId }: { teamId: string }) {
   })
 
   return (
-    <div className="ml-14 mr-5 mb-3 bg-surface-1 border border-border rounded-lg p-4 animate-slide-up">
+    <div className="ml-14 mr-5 mb-3 bg-surface-1 border border-border rounded-lg p-4">
       {teamLoading && <Spinner />}
 
       {!teamLoading && (
         <>
-      <p className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-3">Members</p>
+      <p className="text-xs font-semibold text-text-secondary mb-3">Members</p>
 
       {members.length === 0 && (
         <p className="text-xs text-text-tertiary mb-3">No members</p>
@@ -594,7 +581,7 @@ function APIKeysSection() {
       </div>
 
       {createdToken && (
-        <div className="bg-status-running/10 border border-status-running/20 rounded-lg p-4 mb-4 animate-slide-up">
+        <div className="bg-status-running/10 border border-status-running/20 rounded-lg p-4 mb-4">
           <p className="text-xs font-semibold text-status-running mb-2">API Key Created — copy it now, it won't be shown again</p>
           <div className="flex items-center gap-2">
             <code className="flex-1 text-xs font-mono bg-surface-3 text-text-primary px-3 py-2 rounded break-all select-all">{createdToken}</code>
@@ -627,7 +614,7 @@ function APIKeysSection() {
                 <div className="flex items-center gap-3 mt-1">
                   <div className="flex gap-1">
                     {(token.scopes || []).map((s: string) => (
-                      <span key={s} className="text-[10px] font-mono bg-accent/10 text-accent px-1.5 py-0.5 rounded">{s}</span>
+                      <span key={s} className="text-[10px] font-mono bg-surface-4 text-text-primary px-1.5 py-0.5 rounded">{s}</span>
                     ))}
                   </div>
                   {token.lastUsedAt && (
@@ -740,7 +727,7 @@ function SystemVersionSection() {
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button onClick={() => check.mutate()} disabled={check.isPending || !status?.checkEnabled}
-                    className="text-xs text-accent hover:text-accent-glow font-mono disabled:opacity-40">
+                    className="text-xs text-text-primary hover:underline underline-offset-4 font-mono disabled:opacity-40">
               {check.isPending ? 'Checking...' : 'Check now'}
             </button>
             {status?.updateAvailable && !running && (
@@ -798,7 +785,7 @@ function SystemVersionSection() {
         </div>
       )}
 
-      {notice && <p className="text-xs text-accent">{notice}</p>}
+      {notice && <p className="text-xs text-text-primary">{notice}</p>}
       {error && <p className="text-xs text-status-failed">{error}</p>}
     </section>
   )
@@ -1009,7 +996,7 @@ function TwoFactorSection() {
           <button
             onClick={() => { setError(''); setAdding(false); setPending({ kind: 'regenerate' }) }}
             disabled={run.isPending}
-            className="text-xs text-accent hover:text-accent-glow font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 font-mono"
           >
             {run.isPending ? 'Working...' : 'Regenerate codes'}
           </button>
@@ -1103,7 +1090,7 @@ function CreateAPIKeyForm({ onClose, onCreated }: { onClose: () => void; onCreat
   return (
     <form
       onSubmit={(e) => { e.preventDefault(); mutation.mutate() }}
-      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 animate-slide-up mb-4"
+      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 mb-4"
     >
       <div>
         <label className="label">Name</label>
@@ -1118,10 +1105,10 @@ function CreateAPIKeyForm({ onClose, onCreated }: { onClose: () => void; onCreat
               type="button"
               onClick={() => toggleScope(scope)}
               className={`text-xs font-mono px-3 py-1.5 rounded-lg border transition-colors ${
-                scopes.includes(scope)
-                  ? 'bg-accent/10 border-accent/30 text-accent'
-                  : 'bg-surface-3 border-border text-text-tertiary hover:text-text-secondary'
-              }`}
+ scopes.includes(scope)
+ ? 'bg-surface-4 border-border-hover text-text-primary'
+ : 'bg-surface-3 border-border text-text-tertiary hover:text-text-secondary'
+ }`}
             >
               {scope}
             </button>
@@ -1205,7 +1192,7 @@ function UserManagementSection() {
 
       {showRegister && <RegisterUserForm onClose={() => { setShowRegister(false); queryClient.invalidateQueries({ queryKey: ['users'] }) }} />}
 
-      {notice && <p className="text-xs text-accent mb-4">{notice}</p>}
+      {notice && <p className="text-xs text-text-primary mb-4">{notice}</p>}
       {error && <p className="text-xs text-status-failed mb-4">{error}</p>}
 
       {resetting && (
@@ -1230,7 +1217,7 @@ function UserManagementSection() {
           <div key={user.id} className="card-hover flex items-center justify-between px-5 py-4">
             <div className="flex items-center gap-4">
               <div className="w-9 h-9 rounded-lg bg-surface-3 flex items-center justify-center">
-                <span className="text-sm font-semibold text-text-tertiary uppercase">{(user.username || '?')[0]}</span>
+                <span className="text-sm font-semibold text-text-tertiary">{(user.username || '?')[0]}</span>
               </div>
               <div>
                 <p className="text-sm font-medium text-text-primary">{user.displayName || user.username}</p>
@@ -1253,10 +1240,10 @@ function UserManagementSection() {
                 </button>
               )}
               <span className={`text-[11px] font-mono px-2 py-0.5 rounded ${
-                user.role === 'admin' ? 'bg-accent/10 text-accent' :
-                user.role === 'viewer' ? 'bg-surface-3 text-text-tertiary' :
-                'bg-status-running/10 text-status-running'
-              }`}>
+ user.role === 'admin' ? 'bg-surface-4 text-text-primary' :
+ user.role === 'viewer' ? 'bg-surface-3 text-text-tertiary' :
+ 'bg-status-running/10 text-status-running'
+ }`}>
                 {user.role}
               </span>
             </div>
@@ -1285,7 +1272,7 @@ function RegisterUserForm({ onClose }: { onClose: () => void }) {
   return (
     <form
       onSubmit={(e) => { e.preventDefault(); mutation.mutate() }}
-      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 animate-slide-up mb-4"
+      className="bg-surface-1 border border-border rounded-lg p-4 space-y-4 mb-4"
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -1493,34 +1480,23 @@ function RolesSection() {
     </div>
   )
 }
-function Spinner() {
-  return (
-    <div className="flex items-center justify-center py-12">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
-    </div>
-  )
-}
 
 const AUDIT_ACTIONS: Record<string, { label: string; color: string }> = {
   deploy: { label: 'Deploy', color: 'bg-status-running/10 text-status-running' },
   redeploy: { label: 'Redeploy', color: 'bg-status-running/10 text-status-running' },
   rollback: { label: 'Rollback', color: 'bg-status-pending/10 text-status-pending' },
-  restart: { label: 'Restart', color: 'bg-accent/10 text-accent' },
-  scale: { label: 'Scale', color: 'bg-accent/10 text-accent' },
+  restart: { label: 'Restart', color: 'bg-surface-4 text-text-primary' },
+  scale: { label: 'Scale', color: 'bg-surface-4 text-text-primary' },
   create_app: { label: 'Create App', color: 'bg-status-running/10 text-status-running' },
-  update_app: { label: 'Update App', color: 'bg-accent/10 text-accent' },
+  update_app: { label: 'Update App', color: 'bg-surface-4 text-text-primary' },
   delete_app: { label: 'Delete App', color: 'bg-status-failed/10 text-status-failed' },
-  clone_app: { label: 'Clone App', color: 'bg-accent/10 text-accent' },
+  clone_app: { label: 'Clone App', color: 'bg-surface-4 text-text-primary' },
   create_project: { label: 'Create Project', color: 'bg-status-running/10 text-status-running' },
-  update_project: { label: 'Update Project', color: 'bg-accent/10 text-accent' },
+  update_project: { label: 'Update Project', color: 'bg-surface-4 text-text-primary' },
   delete_project: { label: 'Delete Project', color: 'bg-status-failed/10 text-status-failed' },
   create_env: { label: 'Create Env', color: 'bg-status-running/10 text-status-running' },
   delete_env: { label: 'Delete Env', color: 'bg-status-failed/10 text-status-failed' },
-  clone_env: { label: 'Clone Env', color: 'bg-accent/10 text-accent' },
+  clone_env: { label: 'Clone Env', color: 'bg-surface-4 text-text-primary' },
   create_secret: { label: 'Create Secret', color: 'bg-status-running/10 text-status-running' },
   delete_secret: { label: 'Delete Secret', color: 'bg-status-failed/10 text-status-failed' },
 }
@@ -1670,10 +1646,10 @@ function WebhookDeliveriesSection() {
                 className="w-full bg-surface-1 px-4 py-2.5 flex items-center justify-between hover:bg-surface-2 transition-colors"
               >
                 <div className="flex items-center gap-3">
-                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-surface-3 text-text-secondary">{d.provider}</span>
+                  <span className="text-[12px] px-1.5 py-0.5 rounded bg-surface-3 text-text-secondary">{d.provider}</span>
                   <span className="text-xs font-mono text-text-primary">{d.eventType || '—'}</span>
                   <span className="text-xs text-text-secondary">{d.repository}</span>
-                  {d.branch && <span className="text-[11px] font-mono text-accent">{d.branch}</span>}
+                  {d.branch && <span className="text-[11px] font-mono text-text-primary">{d.branch}</span>}
                 </div>
                 <div className="flex items-center gap-3">
                   {d.appsTriggered?.length > 0 && (
@@ -1700,7 +1676,7 @@ function WebhookDeliveriesSection() {
                   {d.payload && (
                     <details className="text-xs">
                       <summary className="text-text-tertiary cursor-pointer hover:text-text-secondary">Payload</summary>
-                      <pre className="mt-1 bg-[#0d1117] text-[#c9d1d9] text-[11px] p-3 rounded overflow-x-auto max-h-60 overflow-y-auto font-mono">
+                      <pre className="mt-1 bg-black text-[#E5E5E5] text-[11px] p-3 rounded overflow-x-auto max-h-60 overflow-y-auto font-mono">
                         {JSON.stringify(d.payload, null, 2)}
                       </pre>
                     </details>
@@ -1750,7 +1726,7 @@ function GitConnectionsSection() {
         <h3 className="section-title">Git Connections</h3>
         <div className="flex items-center gap-3">
           <span className="text-[11px] text-text-tertiary font-mono">{connections.length}</span>
-          <button onClick={() => setAdding(v => !v)} className="text-xs text-accent hover:text-accent-glow">
+          <button onClick={() => setAdding(v => !v)} className="text-xs text-text-primary hover:underline underline-offset-4">
             {adding ? 'Cancel' : '+ Add GitLab or Bitbucket'}
           </button>
         </div>
@@ -1809,7 +1785,7 @@ function GitConnectionsSection() {
                     href={conn.installUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-xs text-accent hover:text-accent-glow whitespace-nowrap"
+                    className="text-xs text-text-primary hover:underline underline-offset-4 whitespace-nowrap"
                   >
                     Add repositories →
                   </a>
@@ -1890,7 +1866,7 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
     return (
       <div className="rounded-lg border border-border bg-surface-1 p-4 mb-4 space-y-2">
         <p className="text-xs text-text-primary">Connection added. Point its webhook here:</p>
-        <p className="font-mono text-xs text-accent break-all">{created.webhookPath}</p>
+        <p className="font-mono text-xs text-text-primary break-all">{created.webhookPath}</p>
         <p className="text-[11px] text-text-tertiary">
           {provider === 'bitbucket'
             ? 'Bitbucket Cloud cannot sign webhooks, so this URL is the only thing identifying the sender — treat it as a secret.'
@@ -2081,22 +2057,22 @@ function GitHubAppSection() {
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <span className="text-[11px] text-text-tertiary uppercase tracking-wider">App Name</span>
+              <span className="text-[12px] text-text-tertiary">App Name</span>
               <p className="text-sm text-text-primary mt-1 font-mono">{status.appName || '—'}</p>
             </div>
             <div>
-              <span className="text-[11px] text-text-tertiary uppercase tracking-wider">App ID</span>
+              <span className="text-[12px] text-text-tertiary">App ID</span>
               <p className="text-sm text-text-primary mt-1 font-mono">{status.appId}</p>
             </div>
             <div>
-              <span className="text-[11px] text-text-tertiary uppercase tracking-wider">Installations</span>
+              <span className="text-[12px] text-text-tertiary">Installations</span>
               <p className="text-sm text-text-primary mt-1 font-mono">{status.installations ?? 0}</p>
             </div>
           </div>
 
           {installations?.installations && installations.installations.length > 0 && (
             <div>
-              <h4 className="text-xs text-text-tertiary uppercase tracking-wider mb-2">Installed On</h4>
+              <h4 className="text-xs text-text-tertiary mb-2">Installed On</h4>
               <div className="space-y-2">
                 {installations.installations.map((inst: any) => (
                   <div key={inst.id} className="flex items-center gap-3 bg-bg-primary rounded-lg px-3 py-2">
@@ -2119,7 +2095,7 @@ function GitHubAppSection() {
               }
               target="_blank"
               rel="noopener noreferrer"
-              className="text-xs text-accent hover:underline"
+              className="text-xs text-text-primary hover:underline"
             >
               Manage installations on GitHub →
             </a>
