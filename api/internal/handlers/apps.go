@@ -396,14 +396,7 @@ func (h *Handler) UpdateApp(c *gin.Context) {
 
 		// Deep-merge runtime: restore existing fields (secrets, command, args, env, etc.) not in the patch
 		if patchRuntime, ok := patch["runtime"].(map[string]interface{}); ok && existingRuntime != nil {
-			merged := make(map[string]interface{})
-			for k, v := range existingRuntime {
-				merged[k] = v
-			}
-			for k, v := range patchRuntime {
-				merged[k] = v
-			}
-			spec["runtime"] = merged
+			spec["runtime"] = mergeRuntime(existingRuntime, patchRuntime)
 		}
 
 		// Restore per-environment image overrides the patch left out. An entry that
@@ -453,6 +446,25 @@ func (h *Handler) UpdateApp(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"id": resultName, "name": resultName})
 
 	h.auditLog(c, "update_app", "app", appID, appID, "", "", nil)
+}
+
+// mergeRuntime lays a runtime patch over the stored runtime. A field the patch leaves
+// out keeps its stored value, and a field the patch sets to null is removed: that is
+// how the edit form clears volumes, command or args. Copying the null through instead
+// left the old value in place whenever the null did not survive the write.
+func mergeRuntime(existing, patch map[string]interface{}) map[string]interface{} {
+	merged := make(map[string]interface{}, len(existing)+len(patch))
+	for k, v := range existing {
+		merged[k] = v
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(merged, k)
+		} else {
+			merged[k] = v
+		}
+	}
+	return merged
 }
 
 // errInvalidIngress marks a validation failure raised inside the update retry closure so

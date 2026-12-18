@@ -1338,7 +1338,10 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
       args: argsList.length > 0 ? argsList : null,
     }
 
-    patch.runtime = { ...preservedRuntime, ...commandFields, port: Number.parseInt(primaryTargetPort) || 3000, ...(validVolumes.length > 0 && { volumes: validVolumes }) }
+    patch.runtime = { ...preservedRuntime, ...commandFields, port: Number.parseInt(primaryTargetPort) || 3000,
+      // null, not an absent key: the backend keeps any runtime field the patch leaves out,
+      // so omitting volumes after removing the last one saved and changed nothing.
+      volumes: validVolumes.length > 0 ? validVolumes : null }
     patch.service = {
       type: serviceType,
       ports: servicePorts.filter(p => p.name && p.port).map(p => ({
