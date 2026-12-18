@@ -90,7 +90,7 @@ export default function AcceptInvitePage() {
 
         <p className="text-xs text-text-tertiary text-center mt-4">
           Already have a password?{' '}
-          <button onClick={() => navigate('/login')} className="text-accent hover:underline">
+          <button onClick={() => navigate('/login')} className="text-text-primary hover:underline">
             Log in
           </button>
         </p>

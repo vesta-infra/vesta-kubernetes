@@ -90,7 +90,7 @@ export default function ReauthPrompt({ action, hasPasskey, onConfirmed, onCancel
           <button
             type="button"
             onClick={() => { setMode(mode === 'passkey' ? 'password' : 'passkey'); setError('') }}
-            className="text-accent hover:text-accent-glow font-mono"
+            className="text-text-primary hover:underline underline-offset-4 font-mono"
           >
             {mode === 'passkey' ? 'Use password instead' : 'Use passkey instead'}
           </button>

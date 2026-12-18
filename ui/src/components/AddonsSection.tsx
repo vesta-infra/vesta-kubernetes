@@ -67,7 +67,7 @@ export default function AddonsSection({
     <section className="card p-6">
       <div className="flex items-baseline justify-between mb-1">
         <h3 className="section-title">Add-ons</h3>
-        <button onClick={() => setCreating(v => !v)} className="text-xs text-accent hover:text-accent-glow">
+        <button onClick={() => setCreating(v => !v)} className="text-xs text-text-primary hover:underline underline-offset-4">
           {creating ? 'Cancel' : '+ Add a datastore'}
         </button>
       </div>
@@ -206,7 +206,7 @@ function AddonRow({
           <button
             key={env}
             onClick={() => setShowFor(showFor === env ? null : env)}
-            className="text-[11px] text-accent hover:text-accent-glow"
+            className="text-[11px] text-text-primary hover:underline underline-offset-4"
           >
             {showFor === env ? `Hide ${env} credentials` : `Show ${env} credentials`}
           </button>
@@ -214,7 +214,7 @@ function AddonRow({
         <span className="text-border">|</span>
         <button
           onClick={() => setPanel(panel === 'logs' ? null : 'logs')}
-          className={`text-[11px] ${panel === 'logs' ? 'text-text-primary' : 'text-accent hover:text-accent-glow'}`}
+          className={`text-[11px] ${panel === 'logs' ? 'text-text-primary' : 'text-text-primary hover:underline underline-offset-4'}`}
         >
           {panel === 'logs' ? 'Hide logs' : 'Logs'}
         </button>
@@ -223,7 +223,7 @@ function AddonRow({
         {role !== 'viewer' && (
           <button
             onClick={() => setPanel(panel === 'terminal' ? null : 'terminal')}
-            className={`text-[11px] ${panel === 'terminal' ? 'text-text-primary' : 'text-accent hover:text-accent-glow'}`}
+            className={`text-[11px] ${panel === 'terminal' ? 'text-text-primary' : 'text-text-primary hover:underline underline-offset-4'}`}
           >
             {panel === 'terminal' ? 'Hide terminal' : 'Terminal'}
           </button>

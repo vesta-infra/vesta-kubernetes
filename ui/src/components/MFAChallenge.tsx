@@ -93,7 +93,7 @@ export default function MFAChallenge({ methods, onVerified, onCancel }: Props) {
           <button
             type="button"
             onClick={() => { setMode(mode === 'passkey' ? 'code' : 'passkey'); setError('') }}
-            className="text-accent hover:text-accent-glow font-mono"
+            className="text-text-primary hover:underline underline-offset-4 font-mono"
           >
             {mode === 'passkey' ? 'Use a code instead' : 'Use passkey instead'}
           </button>

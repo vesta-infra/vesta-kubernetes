@@ -73,17 +73,17 @@ function EnvironmentQuotaCard({ projectId, environment }: { projectId: string; e
           {configured && (
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded ${
-                status?.enforced
-                  ? 'text-status-running bg-status-running-bg'
-                  : 'text-text-tertiary bg-surface-3'
-              }`}
+ status?.enforced
+ ? 'text-status-running bg-status-running-bg'
+ : 'text-text-tertiary bg-surface-3'
+ }`}
             >
               {status?.enforced ? 'enforced' : 'not enforced'}
             </span>
           )}
         </div>
         {!editing && (
-          <button onClick={beginEditing} className="text-xs text-accent hover:text-accent-glow">
+          <button onClick={beginEditing} className="text-xs text-text-primary hover:underline underline-offset-4">
             {configured ? 'Edit' : 'Set a quota'}
           </button>
         )}
@@ -122,7 +122,7 @@ function EnvironmentQuotaCard({ projectId, environment }: { projectId: string; e
           <div className="grid grid-cols-2 gap-3">
             {FIELDS.map(f => (
               <div key={f.key}>
-                <label className="block text-[10px] uppercase tracking-wide text-text-tertiary mb-1">
+                <label className="block text-[12px] text-text-tertiary mb-1">
                   {f.label}
                 </label>
                 <input

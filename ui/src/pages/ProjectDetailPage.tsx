@@ -8,6 +8,7 @@ import CostSection from '../components/CostSection'
 import QuotaSection from '../components/QuotaSection'
 import { useUserRole, useIsProjectOwner } from '../lib/useRole'
 import RevealableInput from '../components/RevealableInput'
+import { EmptyState, Icon, PageHeader, Panel, Spinner, StatusBadge } from '../components/ui'
 
 export default function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>()
@@ -40,35 +41,29 @@ export default function ProjectDetailPage() {
 
   if (!project) {
     return (
-      <div className="card px-6 py-12 text-center">
-        <p className="text-sm text-text-secondary">Project not found</p>
-        <Link to="/projects" className="text-xs text-accent mt-2 inline-block">&larr; Back to projects</Link>
-      </div>
+      <Panel>
+        <EmptyState
+          icon="projects"
+          title="Project not found"
+          body="It may have been deleted, or you may not have access to it."
+          action={<Link to="/projects" className="btn-secondary"><Icon name="chevronLeft" />Back to projects</Link>}
+        />
+      </Panel>
     )
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <Link to="/projects" className="text-text-tertiary hover:text-text-secondary transition-colors">
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-            </svg>
-          </Link>
-          <div>
-            <h2 className="text-xl font-display italic text-text-primary">{project.displayName || project.name}</h2>
-            <div className="flex items-center gap-2 mt-0.5">
-              <span className="text-xs text-text-tertiary font-mono">{project.name}</span>
-              {project.teamName && (
-                <span className="text-[11px] font-mono bg-surface-3 text-text-tertiary px-2 py-0.5 rounded">
-                  {project.teamName}
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
+      <PageHeader
+        title={project.displayName || project.name}
+        meta={
+          <span className="flex items-center gap-2">
+            <span className="font-mono text-tech text-text-secondary">{project.name}</span>
+            {project.teamName && <span className="chip">{project.teamName}</span>}
+          </span>
+        }
+        actions={<Link to={`/apps?project=${encodeURIComponent(project.name)}`} className="btn-secondary"><Icon name="apps" />View apps</Link>}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-6">
@@ -132,7 +127,7 @@ export default function ProjectDetailPage() {
               /* The card and heading live here rather than in the component: on the Apps
                  page the form shares a card with the project selector above it, so owning
                  its own wrapper would nest one card inside another. */
-              <div className="card p-5 space-y-4 animate-slide-up mb-4">
+              <div className="card p-5 space-y-4 mb-4">
                 <h4 className="text-sm font-semibold text-text-secondary">New App</h4>
                 <CreateAppForm
                   projectId={projectId!}
@@ -156,10 +151,10 @@ export default function ProjectDetailPage() {
                   >
                     <div className="flex items-start justify-between mb-2">
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-surface-3 flex items-center justify-center text-xs font-mono text-text-secondary group-hover:text-accent group-hover:bg-accent/10 transition-colors">
+                        <div className="w-8 h-8 rounded-lg bg-surface-3 flex items-center justify-center text-xs font-mono text-text-secondary group-hover:text-text-primary group-hover:bg-surface-4 transition-colors">
                           {app.name?.charAt(0)?.toUpperCase() || 'A'}
                         </div>
-                        <h4 className="text-sm font-medium text-text-primary group-hover:text-accent transition-colors">
+                        <h4 className="text-sm font-medium text-text-primary group-hover:text-text-primary transition-colors">
                           {app.name}
                         </h4>
                       </div>
@@ -192,7 +187,7 @@ export default function ProjectDetailPage() {
             <div className="flex items-center justify-between mb-4">
               <h3 className="section-title">Project Info</h3>
               {role !== 'viewer' && (
-              <button onClick={() => setShowEditProject(!showEditProject)} className="text-xs text-accent hover:text-accent-glow transition-colors">
+              <button onClick={() => setShowEditProject(!showEditProject)} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors">
                 {showEditProject ? 'Cancel' : 'Edit'}
               </button>
               )}
@@ -294,7 +289,7 @@ function ProjectOwnersSection({ projectId }: { projectId: string }) {
         <h3 className="section-title">Project Members</h3>
         <button
           onClick={() => { setShowAdd(!showAdd); setSelectedUserId('') }}
-          className="text-xs text-accent hover:text-accent-glow transition-colors"
+          className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors"
         >
           {showAdd ? 'Cancel' : 'Add'}
         </button>
@@ -418,7 +413,7 @@ function EditProjectForm({ project, projectId, onClose }: { project: any; projec
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Labels</label>
-          <button type="button" onClick={() => setLabels(prev => [...prev, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setLabels(prev => [...prev, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         {labels.map((l, i) => (
           <div key={i} className="flex gap-2 mb-2">
@@ -432,7 +427,7 @@ function EditProjectForm({ project, projectId, onClose }: { project: any; projec
       <div>
         <div className="flex items-center justify-between mb-2">
           <label className="label">Annotations</label>
-          <button type="button" onClick={() => setAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-accent hover:text-accent-glow">+ Add</button>
+          <button type="button" onClick={() => setAnnotations(prev => [...prev, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4">+ Add</button>
         </div>
         {annotations.map((a, i) => (
           <div key={i} className="flex gap-2 mb-2">
@@ -495,7 +490,7 @@ function EnvironmentRow({ env, projectId }: { env: any; projectId: string }) {
               <span className="text-xs text-text-tertiary font-mono">{env.branch}</span>
             )}
             {env.autoDeploy && (
-              <span className="text-[11px] text-accent font-mono">auto-deploy</span>
+              <span className="text-[11px] text-text-primary font-mono">auto-deploy</span>
             )}
             {env.requireApproval && (
               <span className="text-[11px] text-status-pending font-mono">approval required</span>
@@ -507,7 +502,7 @@ function EnvironmentRow({ env, projectId }: { env: any; projectId: string }) {
       <div className="flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity">
         <button
           onClick={() => setShowClone(!showClone)}
-          className="text-xs text-text-tertiary hover:text-accent transition-colors"
+          className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
         >
           Clone
         </button>
@@ -529,7 +524,7 @@ function EnvironmentRow({ env, projectId }: { env: any; projectId: string }) {
           e.preventDefault()
           cloneMutation.mutate({ name: cloneName, branch: cloneBranch || undefined })
         }}
-        className="px-5 py-3 bg-surface-1 border border-border border-t-0 rounded-b-lg animate-slide-up"
+        className="px-5 py-3 bg-surface-1 border border-border border-t-0 rounded-b-lg"
       >
         <div className="flex items-end gap-3">
           <div className="flex-1">
@@ -591,7 +586,7 @@ function CreateEnvironmentForm({ projectId, onClose }: { projectId: string; onCl
   }
 
   return (
-    <form onSubmit={handleSubmit} className="card p-5 space-y-4 animate-slide-up mb-4">
+    <form onSubmit={handleSubmit} className="card p-5 space-y-4 mb-4">
       <h4 className="text-sm font-semibold text-text-secondary">New Environment</h4>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -620,7 +615,7 @@ function CreateEnvironmentForm({ projectId, onClose }: { projectId: string; onCl
             type="checkbox"
             checked={autoDeploy}
             onChange={(e) => setAutoDeploy(e.target.checked)}
-            className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="text-xs text-text-secondary">Auto-deploy</span>
         </label>
@@ -629,7 +624,7 @@ function CreateEnvironmentForm({ projectId, onClose }: { projectId: string; onCl
             type="checkbox"
             checked={requireApproval}
             onChange={(e) => setRequireApproval(e.target.checked)}
-            className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="text-xs text-text-secondary">Require approval</span>
         </label>
@@ -720,7 +715,7 @@ function ExportProjectPanel({ projectId }: { projectId: string }) {
         >
           {exportMutation.isPending ? 'Sealing...' : 'Export Bundle'}
         </button>
-        {done && <span className="text-xs font-mono text-accent">{done}</span>}
+        {done && <span className="text-xs font-mono text-text-primary">{done}</span>}
       </div>
       {error && <p className="text-status-failed text-xs">{error}</p>}
     </div>
@@ -736,22 +731,6 @@ function InfoRow({ label, value, mono }: { label: string; value: any; mono?: boo
   )
 }
 
-function StatusBadge({ phase }: { phase?: string }) {
-  const p = phase || 'Pending'
-  const styles =
-    p === 'Running'
-      ? 'bg-status-running-bg text-status-running border border-status-running/10'
-      : p === 'Failed'
-      ? 'bg-status-failed-bg text-status-failed border border-status-failed/10'
-      : 'bg-status-pending-bg text-status-pending border border-status-pending/10'
-
-  return (
-    <span className={`status-badge ${styles}`}>
-      {p === 'Running' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
-      {p}
-    </span>
-  )
-}
 
 function ImagePullSecretsSection({ projectId, project }: { projectId: string; project: any }) {
   const queryClient = useQueryClient()
@@ -914,7 +893,7 @@ function NotificationsSection({ projectId }: { projectId: string }) {
     <section className="card p-5">
       <div className="flex items-center justify-between mb-3">
         <h3 className="section-title">Notifications</h3>
-        <button onClick={() => setShowAdd(!showAdd)} className="text-xs text-accent hover:text-accent-glow transition-colors">
+        <button onClick={() => setShowAdd(!showAdd)} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors">
           {showAdd ? 'Cancel' : '+ Add'}
         </button>
       </div>
@@ -940,7 +919,7 @@ function NotificationsSection({ projectId }: { projectId: string }) {
                 <div className="flex items-center gap-1.5 flex-shrink-0">
                   <button
                     onClick={() => setEditingEventsId(editingEventsId === ch.id ? null : ch.id)}
-                    className="text-[11px] text-text-tertiary hover:text-accent transition-colors"
+                    className="text-[11px] text-text-tertiary hover:text-text-primary transition-colors"
                     title="Edit subscribed events"
                   >
                     Events
@@ -948,7 +927,7 @@ function NotificationsSection({ projectId }: { projectId: string }) {
                   <button
                     onClick={() => testMutation.mutate(ch.id)}
                     disabled={testingId === ch.id}
-                    className="text-[11px] text-accent hover:text-accent-glow transition-colors disabled:opacity-40"
+                    className="text-[11px] text-text-primary hover:underline underline-offset-4 transition-colors disabled:opacity-40"
                     title="Send test notification"
                   >
                     {testingId === ch.id ? '...' : 'Test'}
@@ -970,11 +949,11 @@ function NotificationsSection({ projectId }: { projectId: string }) {
               {/* Event subscriptions display */}
               <div className="mt-1.5 ml-4 flex flex-wrap gap-1">
                 {(ch.events && ch.events.length > 0) ? ch.events.map((evt: string) => (
-                  <span key={evt} className="text-[10px] font-mono bg-accent/10 text-accent px-1.5 py-0.5 rounded">
+                  <span key={evt} className="text-[10px] font-mono bg-surface-4 text-text-primary px-1.5 py-0.5 rounded">
                     {EVENT_TYPES.find(e => e.value === evt)?.label || evt}
                   </span>
                 )) : (
-                  <span className="text-[10px] text-text-tertiary italic">All events</span>
+                  <span className="text-[10px] text-text-tertiary">All events</span>
                 )}
               </div>
               {/* Inline event editor */}
@@ -992,7 +971,7 @@ function NotificationsSection({ projectId }: { projectId: string }) {
                             const next = selected ? current.filter((e: string) => e !== evt.value) : [...current, evt.value]
                             updateEventsMutation.mutate({ channelId: ch.id, events: next })
                           }}
-                          className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${selected ? 'bg-accent/20 text-accent border-accent/30' : 'bg-surface-2 text-text-tertiary border-border hover:border-accent/30'}`}
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${selected ? 'bg-surface-4 text-text-primary border-border-hover' : 'bg-surface-2 text-text-tertiary border-border hover:border-border-hover'}`}
                         >
                           {evt.label}
                         </button>
@@ -1076,7 +1055,7 @@ function AddNotificationForm({ projectId, onClose }: { projectId: string; onClos
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-3 mb-4 p-3 bg-surface-3 rounded-lg animate-slide-up">
+    <form onSubmit={handleSubmit} className="space-y-3 mb-4 p-3 bg-surface-3 rounded-lg">
       <div>
         <label className="label">Name</label>
         <input value={name} onChange={e => setName(e.target.value)} className="input-field" required placeholder="My Slack Channel" />
@@ -1121,10 +1100,10 @@ function AddNotificationForm({ projectId, onClose }: { projectId: string; onClos
               type="button"
               onClick={() => toggleEvent(ev.value)}
               className={`text-[11px] px-2 py-1 rounded-md border transition-colors ${
-                events.includes(ev.value)
-                  ? 'border-accent bg-accent/10 text-accent'
-                  : 'border-border bg-surface-2 text-text-tertiary hover:text-text-secondary'
-              }`}
+ events.includes(ev.value)
+ ? 'border-accent bg-surface-4 text-text-primary'
+ : 'border-border bg-surface-2 text-text-tertiary hover:text-text-secondary'
+ }`}
             >
               {ev.label}
             </button>
@@ -1145,17 +1124,6 @@ function AddNotificationForm({ projectId, onClose }: { projectId: string; onClos
   )
 }
 
-function Spinner() {
-  return (
-    <div className="flex items-center justify-center py-20">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
-    </div>
-  )
-}
 
 const ALERT_METRICS = [
   { value: 'cpu', label: 'CPU Usage (%)', unit: '%' },
@@ -1224,13 +1192,13 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
     <section className="card p-5">
       <div className="flex items-center justify-between mb-3">
         <h3 className="section-title">Alert Rules</h3>
-        <button onClick={() => setShowAdd(!showAdd)} className="text-xs text-accent hover:text-accent-glow transition-colors">
+        <button onClick={() => setShowAdd(!showAdd)} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors">
           {showAdd ? 'Cancel' : '+ Add Rule'}
         </button>
       </div>
 
       {showAdd && (
-        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="bg-surface-1 border border-border rounded-lg p-4 mb-3 space-y-3 animate-slide-up">
+        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="bg-surface-1 border border-border rounded-lg p-4 mb-3 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="label">Name</label>
@@ -1293,7 +1261,7 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
                 <div className="min-w-0">
                   <p className="text-sm text-text-primary truncate">{rule.name}</p>
                   <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[10px] font-mono text-accent bg-accent/10 px-1.5 py-0.5 rounded">
+                    <span className="text-[10px] font-mono text-text-primary bg-surface-4 px-1.5 py-0.5 rounded">
                       {metricLabel(rule.metric)} {rule.operator} {rule.threshold}
                     </span>
                     {rule.appId && (

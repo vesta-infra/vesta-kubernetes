@@ -285,10 +285,10 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
               const isSelected = !!envConfigs[env.name]
               const config = envConfigs[env.name]
               return (
-                <div key={env.name} className={`rounded-lg border p-3 transition-all ${isSelected ? 'border-accent bg-accent/5' : 'border-border bg-surface-1'}`}>
+                <div key={env.name} className={`rounded-lg border p-3 transition-all ${isSelected ? 'border-accent bg-surface-4' : 'border-border bg-surface-1'}`}>
                   <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={isSelected} onChange={() => toggleEnv(env.name)} className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20" />
-                    <span className={`text-sm font-mono ${isSelected ? 'text-accent' : 'text-text-secondary'}`}>{env.name}</span>
+                    <input type="checkbox" checked={isSelected} onChange={() => toggleEnv(env.name)} className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20" />
+                    <span className={`text-sm font-mono ${isSelected ? 'text-text-primary' : 'text-text-secondary'}`}>{env.name}</span>
                   </label>
                   {isSelected && config && (
                     <>
@@ -309,7 +309,7 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
                           type="checkbox"
                           checked={config.autoscale?.enabled || false}
                           onChange={() => toggleAutoscale(env.name)}
-                          className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                          className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                         />
                         <span className="text-xs text-text-secondary">Autoscale</span>
                       </label>
@@ -348,12 +348,12 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
               type="button"
               onClick={() => chooseMode(m.value)}
               className={`p-3 rounded-lg border text-left transition-all ${
-                sourceMode === m.value
-                  ? 'border-accent bg-accent/10'
-                  : 'border-border bg-surface-1 hover:border-text-tertiary'
-              }`}
+ sourceMode === m.value
+ ? 'border-accent bg-surface-4'
+ : 'border-border bg-surface-1 hover:border-text-tertiary'
+ }`}
             >
-              <div className={`text-xs font-medium ${sourceMode === m.value ? 'text-accent' : 'text-text-primary'}`}>
+              <div className={`text-xs font-medium ${sourceMode === m.value ? 'text-text-primary' : 'text-text-primary'}`}>
                 {m.label}
               </div>
               <div className="text-[10px] text-text-tertiary mt-0.5">{m.blurb}</div>
@@ -460,7 +460,7 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
             type="checkbox"
             checked={hcEnabled}
             onChange={(e) => setHcEnabled(e.target.checked)}
-            className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="label mb-0">Health Check</span>
         </label>
@@ -595,7 +595,7 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
               )}
               <div className="flex items-end pb-1">
                 <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={gitAutoDeploy} onChange={e => setGitAutoDeploy(e.target.checked)} className="w-4 h-4 rounded border-border bg-surface-1 text-accent focus:ring-accent/20" />
+                  <input type="checkbox" checked={gitAutoDeploy} onChange={e => setGitAutoDeploy(e.target.checked)} className="w-4 h-4 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20" />
                   <span className="text-xs text-text-secondary">Auto-deploy on push</span>
                 </label>
               </div>
@@ -622,10 +622,10 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
                 type="button"
                 onClick={() => setBuildStrategy(opt.value)}
                 className={`p-2.5 rounded-lg border text-center transition-all ${
-                  buildStrategy === opt.value
-                    ? 'border-accent bg-accent/10 text-accent'
-                    : 'border-border bg-surface-1 text-text-secondary hover:border-text-tertiary'
-                }`}
+ buildStrategy === opt.value
+ ? 'border-accent bg-surface-4 text-text-primary'
+ : 'border-border bg-surface-1 text-text-secondary hover:border-text-tertiary'
+ }`}
               >
                 <div className="text-xs font-mono font-medium">{opt.label}</div>
                 <div className="text-[10px] text-text-tertiary mt-0.5">{opt.desc}</div>

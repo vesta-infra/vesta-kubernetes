@@ -118,7 +118,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
                   type="checkbox"
                   checked={autoRefresh}
                   onChange={(e) => setAutoRefresh(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                   disabled={liveMode}
                 />
                 <span className="text-[11px] text-text-tertiary">Auto-refresh</span>
@@ -128,11 +128,11 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
                   type="checkbox"
                   checked={liveMode}
                   onChange={(e) => { setLiveMode(e.target.checked); if (e.target.checked) setAutoRefresh(false) }}
-                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+                  className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
                 />
                 <span className="text-[11px] text-text-tertiary flex items-center gap-1">
                   Live
-                  {liveMode && wsConnected && <span className="inline-block w-1.5 h-1.5 rounded-full bg-status-running animate-glow-pulse" />}
+                  {liveMode && wsConnected && <span className="inline-block w-1.5 h-1.5 rounded-full bg-status-running" />}
                   {liveMode && !wsConnected && <span className="inline-block w-1.5 h-1.5 rounded-full bg-status-failed" />}
                 </span>
               </label>
@@ -178,7 +178,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
             type="checkbox"
             checked={previous}
             onChange={(e) => setPrevious(e.target.checked)}
-            className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="text-[11px] text-text-tertiary">Previous</span>
         </label>
@@ -187,7 +187,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
             type="checkbox"
             checked={unified}
             onChange={(e) => setUnified(e.target.checked)}
-            className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-accent focus:ring-accent/20"
+            className="w-3.5 h-3.5 rounded border-border bg-surface-1 text-text-primary focus:ring-accent/20"
           />
           <span className="text-[11px] text-text-tertiary">Unified</span>
         </label>
@@ -199,7 +199,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
 
       {env && isLoading && (
         <div className="flex items-center justify-center py-8">
-          <svg className="w-5 h-5 animate-spin text-accent" fill="none" viewBox="0 0 24 24">
+          <svg className="w-5 h-5 animate-spin text-text-primary" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
@@ -224,7 +224,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
                   </div>
                 ))}
               </div>
-              <pre className="bg-[#0d1117] text-[#c9d1d9] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-[600px] overflow-y-auto font-mono whitespace-pre-wrap break-all">
+              <pre className="bg-black text-[#E5E5E5] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-[600px] overflow-y-auto font-mono whitespace-pre-wrap break-all">
                 {data.pods.flatMap((pod: any, i: number) => {
                   const color = POD_LOG_COLORS[i % POD_LOG_COLORS.length]
                   const short = pod.pod.split('-').slice(-2).join('-')
@@ -244,10 +244,10 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
               <div className="bg-surface-1 px-4 py-2.5 flex items-center justify-between border-b border-border">
                 <div className="flex items-center gap-3">
                   <span className={`inline-block w-2 h-2 rounded-full ${
-                    pod.status === 'Running' ? 'bg-status-running' :
-                    pod.status === 'Failed' || pod.status === 'Error' ? 'bg-status-failed' :
-                    'bg-status-pending'
-                  }`} />
+ pod.status === 'Running' ? 'bg-status-running' :
+ pod.status === 'Failed' || pod.status === 'Error' ? 'bg-status-failed' :
+ 'bg-status-pending'
+ }`} />
                   <span className="text-xs font-mono text-text-primary">{pod.pod}</span>
                 </div>
                 <div className="flex items-center gap-3">
@@ -258,7 +258,7 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
                   )}
                 </div>
               </div>
-              <pre className="bg-[#0d1117] text-[#c9d1d9] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-80 overflow-y-auto font-mono whitespace-pre-wrap break-all">
+              <pre className="bg-black text-[#E5E5E5] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-80 overflow-y-auto font-mono whitespace-pre-wrap break-all">
                 {pod.logs || '(no output)'}
                 <div ref={logEndRef} />
               </pre>
@@ -272,12 +272,12 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
         <div className="border border-border rounded-lg overflow-hidden">
           <div className="bg-surface-1 px-4 py-2.5 flex items-center justify-between border-b border-border">
             <div className="flex items-center gap-2">
-              <span className={`inline-block w-2 h-2 rounded-full ${wsConnected ? 'bg-status-running animate-glow-pulse' : 'bg-status-failed'}`} />
+              <span className={`inline-block w-2 h-2 rounded-full ${wsConnected ? 'bg-status-running ' : 'bg-status-failed'}`} />
               <span className="text-xs font-mono text-text-primary">Live Stream</span>
             </div>
             <span className="text-[11px] text-text-tertiary">{liveLines.length} lines</span>
           </div>
-          <pre className="bg-[#0d1117] text-[#c9d1d9] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-[600px] overflow-y-auto font-mono whitespace-pre-wrap break-all">
+          <pre className="bg-black text-[#E5E5E5] text-[11px] leading-relaxed p-4 overflow-x-auto max-h-[600px] overflow-y-auto font-mono whitespace-pre-wrap break-all">
             {liveLines.length === 0 && <span className="text-text-tertiary">Waiting for logs...</span>}
             {liveLines.map((entry, i) => {
               const pods = [...new Set(liveLines.map(l => l.pod))]
@@ -348,10 +348,10 @@ export function PodTerminal({ source, environments, selectedEnv, onEnvChange, ti
         fontSize: 13,
         fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
         theme: {
-          background: '#0d1117',
-          foreground: '#c9d1d9',
-          cursor: '#58a6ff',
-          selectionBackground: '#264f78',
+          background: '#000000',
+          foreground: '#E5E5E5',
+          cursor: '#FF9500',
+          selectionBackground: 'rgba(255, 149, 0, 0.28)',
         },
       })
       const fitAddon = new FitAddon()
@@ -420,7 +420,7 @@ export function PodTerminal({ source, environments, selectedEnv, onEnvChange, ti
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h3 className="section-title">{title}</h3>
         <div className="flex items-center gap-2">
-          {connected && <span className="inline-block w-2 h-2 rounded-full bg-status-running animate-glow-pulse" />}
+          {connected && <span className="inline-block w-2 h-2 rounded-full bg-status-running" />}
           <span className="text-[11px] text-text-tertiary">{connected ? 'Connected' : 'Disconnected'}</span>
         </div>
       </div>
@@ -467,7 +467,7 @@ export function PodTerminal({ source, environments, selectedEnv, onEnvChange, ti
 
       <div
         ref={termRef}
-        className="border border-border rounded-lg overflow-hidden bg-[#0d1117]"
+        className="border border-border rounded-lg overflow-hidden bg-black"
         style={{ minHeight: '400px' }}
       />
     </div>

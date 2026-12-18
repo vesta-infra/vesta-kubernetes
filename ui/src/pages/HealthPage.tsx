@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
+import { PageHeader } from '../components/ui'
 
 export default function HealthPage() {
   const { data, isLoading } = useQuery({
@@ -14,7 +15,7 @@ export default function HealthPage() {
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-text-secondary">Live pod readiness and restart counts across every app.</p>
+      <PageHeader title="Health" meta="Live pod readiness and reported restart counts across every app." />
 
       {/* Summary cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -26,7 +27,7 @@ export default function HealthPage() {
 
       {isLoading && (
         <div className="flex items-center justify-center py-12">
-          <svg className="w-5 h-5 animate-spin text-accent" fill="none" viewBox="0 0 24 24">
+          <svg className="w-5 h-5 animate-spin text-text-primary" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
           </svg>
@@ -45,19 +46,19 @@ export default function HealthPage() {
           <table className="w-full">
             <thead>
               <tr className="border-b border-border bg-surface-1/60">
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">App</th>
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">Project</th>
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">Status</th>
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">Pods</th>
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">Restarts</th>
-                <th className="text-left px-5 py-3 text-[11px] font-mono text-text-tertiary uppercase tracking-wider">Last Deploy</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">App</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">Project</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">Status</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">Pods</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">Restarts</th>
+                <th className="text-left px-5 py-3 text-[12px] text-text-tertiary">Last Deploy</th>
               </tr>
             </thead>
             <tbody>
               {apps.map((app: any) => (
                 <tr key={app.id} className="border-b border-border-subtle hover:bg-surface-1/50 transition-colors">
                   <td className="px-5 py-3">
-                    <Link to={`/apps/${app.id}`} className="text-sm font-medium text-text-primary hover:text-accent transition-colors">
+                    <Link to={`/apps/${app.id}`} className="text-sm font-medium text-text-primary hover:text-text-primary transition-colors">
                       {app.name}
                     </Link>
                     {app.sleepMode && (
@@ -100,9 +101,10 @@ export default function HealthPage() {
 
 function SummaryCard({ label, value, color }: { label: string; value: number; color: string }) {
   return (
-    <div className="card top-sheen px-5 py-5">
-      <p className="kpi-label mb-3">{label}</p>
-      <p className={`text-[28px] leading-none font-semibold tracking-[-0.02em] ${color}`}>{value}</p>
+    <div className="card px-4 py-4">
+      <p className="kpi-label mb-2">{label}</p>
+      {/* Colour only when there is something to see: a red 0 reads as an alarm. */}
+      <p className={`kpi-value ${value > 0 ? color : 'text-text-primary'}`}>{value}</p>
     </div>
   )
 }
@@ -121,7 +123,7 @@ function PhaseIndicator({ phase }: { phase: string }) {
 
   return (
     <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-mono border ${styles}`}>
-      {phase === 'Running' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
+      {phase === 'Running' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current" />}
       {phase}
     </span>
   )

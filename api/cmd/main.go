@@ -125,6 +125,28 @@ func verifyPartialAuthRoutes(r *gin.Engine) error {
 	return nil
 }
 
+// verifyAPIKeyScopeRoutes asserts that every route named in the API key scope table is
+// registered. A route misspelled there fails nothing on its own: it quietly falls back to
+// its method default, so a secret-reveal route would need only "read".
+func verifyAPIKeyScopeRoutes(r *gin.Engine) error {
+	registered := make(map[string]bool)
+	for _, route := range r.Routes() {
+		registered[route.Method+" "+route.Path] = true
+	}
+
+	var missing []string
+	for _, spec := range middleware.APIKeyRouteSpecs() {
+		if !registered[spec.Method+" "+spec.Pattern] {
+			missing = append(missing, spec.Method+" "+spec.Pattern)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("API key scope table names routes that are not registered: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func main() {
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -225,7 +247,11 @@ func main() {
 	// remember. It rejects tokens issued mid-authentication - after a password but before
 	// a second factor - which would otherwise be honoured as full sessions.
 	auth := v1.Group("")
-	auth.Use(middleware.AuthRequired(database), middleware.RequireFullSession())
+	//
+	// RequireAPIKeyScope sits here for the same reason: an API key's scopes are checked on
+	// every route in the group, with a default from the HTTP method for routes the scope
+	// table does not name. Per-route RequireScope calls below still apply on top.
+	auth.Use(middleware.AuthRequired(database), middleware.RequireFullSession(), middleware.RequireAPIKeyScope())
 	dv := middleware.DenyRole("viewer") // deny viewer access to write endpoints
 
 	// Project and environment scoped access. These sit alongside dv rather than replacing
@@ -510,6 +536,9 @@ func main() {
 	}
 
 	if err := verifyPartialAuthRoutes(r); err != nil {
+		log.Fatal(err)
+	}
+	if err := verifyAPIKeyScopeRoutes(r); err != nil {
 		log.Fatal(err)
 	}
 

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../lib/api'
 import type { VestaBundle } from '../lib/api'
 import { useUserRole } from '../lib/useRole'
+import { Button, PageHeader, Spinner } from '../components/ui'
 
 export default function ProjectsPage() {
   const queryClient = useQueryClient()
@@ -19,33 +20,23 @@ export default function ProjectsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-text-secondary">
-          {data?.total ?? 0} project{(data?.total ?? 0) !== 1 ? 's' : ''}
-        </p>
-        {role !== 'viewer' && (
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {/* Import lives here rather than inside a project: it creates one, so there is
-              nothing to be inside yet. */}
-          {role === 'admin' && (
-            <button
-              onClick={() => { setShowImport(!showImport); setShowCreate(false) }}
-              className="btn-outline text-xs"
-            >
-              {showImport ? 'Cancel' : 'Import from another instance'}
-            </button>
-          )}
-          <button onClick={() => { setShowCreate(!showCreate); setShowImport(false) }} className="btn-primary">
-            <span className="flex items-center gap-2">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-              </svg>
-              New Project
-            </span>
-          </button>
-        </div>
+      <PageHeader
+        title={<>Projects {!isLoading && <span className="text-text-tertiary font-normal tabular-nums">{data?.total ?? 0}</span>}</>}
+        actions={role !== 'viewer' && (
+          <>
+            {/* Import lives here rather than inside a project: it creates one, so there is
+                nothing to be inside yet. */}
+            {role === 'admin' && (
+              <Button icon={showImport ? 'close' : 'download'} onClick={() => { setShowImport(!showImport); setShowCreate(false) }}>
+                {showImport ? 'Cancel import' : 'Import from another instance'}
+              </Button>
+            )}
+            <Button variant="primary" icon={showCreate ? 'close' : 'plus'} onClick={() => { setShowCreate(!showCreate); setShowImport(false) }}>
+              {showCreate ? 'Cancel' : 'New project'}
+            </Button>
+          </>
         )}
-      </div>
+      />
 
       {showCreate && <CreateProjectForm onClose={() => setShowCreate(false)} />}
       {showImport && <ImportProjectPanel onClose={() => setShowImport(false)} />}
@@ -53,7 +44,7 @@ export default function ProjectsPage() {
       {isLoading && <Spinner />}
 
       {!isLoading && data?.items?.length === 0 && (
-        <div className="card px-6 py-16 text-center gradient-border">
+        <div className="card px-6 py-16 text-center">
           <div className="w-12 h-12 rounded-xl bg-surface-3 border border-border flex items-center justify-center mx-auto mb-4">
             <svg className="w-5 h-5 text-text-tertiary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -95,23 +86,22 @@ function formatAge(dateStr?: string): string {
   return `${Math.floor(days / 365)}y ago`
 }
 
-function ProjectCard({ project: p, index, canDelete, onDelete }: { project: any; index: number; canDelete: boolean; onDelete: () => void }) {
+function ProjectCard({ project: p, canDelete, onDelete }: { project: any; index?: number; canDelete: boolean; onDelete: () => void }) {
   const age = formatAge(p.createdAt)
 
   return (
     <Link
       to={`/projects/${p.id}`}
-      className="card-hover top-sheen group relative flex flex-col p-5 h-full animate-slide-up"
-      style={{ animationDelay: `${index * 0.04}s` }}
+      className="card-hover group relative flex flex-col p-5 h-full"
     >
       <div className="flex items-start gap-3">
-        <div className="w-10 h-10 rounded-lg bg-accent/[0.06] border border-accent/10 flex items-center justify-center shrink-0 group-hover:border-accent/25 group-hover:bg-accent/10 transition-all duration-300">
-          <svg className="w-4 h-4 text-accent/70 group-hover:text-accent transition-colors duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+        <div className="w-10 h-10 rounded-lg bg-surface-4 border border-border-hover flex items-center justify-center shrink-0 group-hover:border-border-hover group-hover:bg-surface-4 transition-all duration-300">
+          <svg className="w-4 h-4 text-text-secondary group-hover:text-text-primary transition-colors duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
           </svg>
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-text-primary truncate group-hover:text-accent transition-colors duration-200">
+          <p className="text-sm font-semibold text-text-primary truncate group-hover:text-text-primary transition-colors duration-200">
             {p.displayName || p.name}
           </p>
           {(p.displayName && p.displayName !== p.name) && (
@@ -124,7 +114,7 @@ function ProjectCard({ project: p, index, canDelete, onDelete }: { project: any;
             title={`Delete ${p.name}`}
             aria-label={`Delete ${p.name}`}
             className="shrink-0 p-1.5 -m-1 rounded-md text-text-quaternary opacity-0 group-hover:opacity-100
-                       hover:text-status-failed hover:bg-status-failed/10 transition-all duration-200"
+ hover:text-status-failed hover:bg-status-failed/10 transition-all duration-200"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14" />
@@ -155,7 +145,7 @@ function ProjectCard({ project: p, index, canDelete, onDelete }: { project: any;
         <span className="text-[10px] font-mono text-text-quaternary" title={p.createdAt ? new Date(p.createdAt).toLocaleString() : undefined}>
           {age ? `created ${age}` : ''}
         </span>
-        <svg className="w-3.5 h-3.5 text-text-quaternary group-hover:text-accent group-hover:translate-x-0.5 transition-all duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <svg className="w-3.5 h-3.5 text-text-quaternary group-hover:text-text-primary group-hover:translate-x-0.5 transition-all duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
         </svg>
       </div>
@@ -189,7 +179,7 @@ function CreateProjectForm({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="card p-5 space-y-4 animate-slide-up">
+    <form onSubmit={handleSubmit} className="card p-5 space-y-4">
       <h3 className="section-title">Create Project</h3>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -236,17 +226,6 @@ function CreateProjectForm({ onClose }: { onClose: () => void }) {
   )
 }
 
-function Spinner() {
-  return (
-    <div className="flex items-center justify-center py-16">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
-    </div>
-  )
-}
 
 function ImportProjectPanel({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
@@ -294,7 +273,7 @@ function ImportProjectPanel({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="card p-5 space-y-3 animate-slide-up">
+    <div className="card p-5 space-y-3">
       <div>
         <h3 className="section-title">Import Project</h3>
         <p className="text-[11px] text-text-tertiary mt-1 mb-3">
@@ -305,7 +284,7 @@ function ImportProjectPanel({ onClose }: { onClose: () => void }) {
           type="file"
           accept=".json,application/json"
           onChange={handleFile}
-          className="text-xs text-text-tertiary file:mr-3 file:btn-outline file:text-xs file:border-border"
+          className="text-xs text-text-tertiary file:mr-3 file:h-8 file:px-3 file:rounded-control file:border file:border-solid file:border-border file:bg-surface-3 file:text-text-primary file:text-meta file:font-medium file:cursor-pointer hover:file:bg-surface-4"
         />
       </div>
 
@@ -338,7 +317,7 @@ function ImportProjectPanel({ onClose }: { onClose: () => void }) {
           {importMutation.isPending ? 'Importing...' : 'Import Bundle'}
         </button>
         <button type="button" onClick={onClose} className="btn-ghost text-xs">Cancel</button>
-        {result && <span className="text-xs font-mono text-accent">{result}</span>}
+        {result && <span className="text-xs font-mono text-text-primary">{result}</span>}
       </div>
       {error && <p className="text-status-failed text-xs">{error}</p>}
     </div>

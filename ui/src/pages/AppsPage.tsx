@@ -1,209 +1,424 @@
-import { useState, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../lib/api'
 import { CreateAppForm } from '../components/CreateAppForm'
 import { useUserRole } from '../lib/useRole'
+import {
+  Button, DataTable, EmptyState, ErrorState, Icon, Menu, Notice, PageHeader, Pagination, Panel,
+  SkeletonRows, Spinner, StatusBadge, Tooltip, type Column,
+} from '../components/ui'
+import { PHASE_ORDER, exactTime, isProblem, phaseMeta, timeAgo } from '../lib/status'
 
+type SortKey = 'name' | 'restarts' | 'deployed'
+const SIZES = [25, 50, 100]
+
+/**
+ * All apps the user can list, with search, filters, sort and pagination.
+ *
+ * GET /apps returns the full scoped result set, so sorting, filtering and paging all
+ * run over every app before slicing (a match beyond page one is always found).
+ * Every view setting lives in the URL so Back and shared links restore the view.
+ */
 export default function AppsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const projectFilter = searchParams.get('project') || ''
-  const envFilter = searchParams.get('environment') || ''
+  const location = useLocation()
+  const navigate = useNavigate()
   const role = useUserRole()
 
-  const [search, setSearch] = useState('')
+  const projectFilter = searchParams.get('project') || ''
+  const envFilter = searchParams.get('environment') || ''
+  const statusFilter = searchParams.get('status') || ''
+  const q = searchParams.get('q') || ''
+  const view = searchParams.get('view') === 'grid' ? 'grid' : 'table'
+  const sortParam = searchParams.get('sort') || 'name'
+  const sortDir: 'asc' | 'desc' = sortParam.startsWith('-') ? 'desc' : 'asc'
+  const sortKey = (sortParam.replace(/^-/, '') as SortKey) || 'name'
+  const pageSize = SIZES.includes(Number(searchParams.get('size'))) ? Number(searchParams.get('size')) : 25
+  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+
   const [showCreateApp, setShowCreateApp] = useState(false)
 
-  const params: Record<string, string> = {}
-  if (projectFilter) params.project = projectFilter
-  if (envFilter) params.environment = envFilter
+  // Search input is local for responsiveness; it commits to the URL after 200ms.
+  const [searchDraft, setSearchDraft] = useState(q)
+  useEffect(() => { setSearchDraft(q) }, [q])
+  useEffect(() => {
+    if (searchDraft === q) return
+    const t = setTimeout(() => update({ q: searchDraft }), 200)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchDraft])
 
-  const { data, isLoading } = useQuery({
-    queryKey: ['apps', projectFilter, envFilter],
-    queryFn: () => api.listApps(Object.keys(params).length > 0 ? params : undefined),
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ['apps', projectFilter, ''],
+    queryFn: () => api.listApps(projectFilter ? { project: projectFilter } : undefined),
+  })
+  const { data: projects } = useQuery({ queryKey: ['projects'], queryFn: () => api.listProjects() })
+  const { data: health } = useQuery({
+    queryKey: ['healthDashboard', projectFilter],
+    queryFn: () => api.getHealthDashboard(projectFilter ? { projectId: projectFilter } : undefined),
+    refetchInterval: 30000,
   })
 
-  const { data: projects } = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => api.listProjects(),
-  })
+  const healthById = useMemo(() => new Map<string, any>((health?.apps ?? []).map((a: any) => [a.id, a])), [health])
 
-  // Collect unique environment names from all apps
+  const rows = useMemo(() => (data?.items ?? []).map((a: any) => {
+    const h = healthById.get(a.id)
+    return {
+      ...a,
+      phase: (h?.phase || a.status?.phase || 'Pending') as string,
+      health: h,
+      envs: (a.environments || []).map((e: any) => (typeof e === 'string' ? e : e.name)) as string[],
+      projectLabel: (a.projectName || a.project || '') as string,
+      deployedAt: Date.parse(h?.lastDeployedAt || '') || null,
+    }
+  }), [data?.items, healthById])
+
   const allEnvironments = useMemo(() => {
-    if (!data?.items) return []
-    const envSet = new Set<string>()
-    data.items.forEach((app: any) => {
-      (app.environments || []).forEach((e: any) => {
-        envSet.add(typeof e === 'string' ? e : e.name)
-      })
+    const s = new Set<string>()
+    rows.forEach((r: any) => r.envs.forEach((e: string) => s.add(e)))
+    return Array.from(s).sort((a, b) => a.localeCompare(b))
+  }, [rows])
+  const presentPhases = useMemo(() => {
+    const s = new Set<string>(rows.map((r: any) => r.phase))
+    return [...PHASE_ORDER.filter((p) => s.has(p)), ...[...s].filter((p) => !PHASE_ORDER.includes(p))]
+  }, [rows])
+
+  // Filters combine with AND. The API ignores ?environment, so it is applied here.
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase()
+    return rows.filter((r: any) =>
+      (!needle || r.name?.toLowerCase().includes(needle) || r.projectLabel.toLowerCase().includes(needle)) &&
+      (!envFilter || r.envs.includes(envFilter)) &&
+      (!statusFilter || (statusFilter === 'problems' ? isProblem(r.phase) : r.phase === statusFilter)))
+  }, [rows, q, envFilter, statusFilter])
+
+  // Stable sort with an id tie-breaker; unknown values always sort last.
+  const sorted = useMemo(() => {
+    const dir = sortDir === 'asc' ? 1 : -1
+    const val = (r: any): number | string | null =>
+      sortKey === 'restarts' ? (r.health ? r.health.restarts ?? 0 : null)
+      : sortKey === 'deployed' ? r.deployedAt
+      : (r.name || '').toLowerCase()
+    return [...filtered].sort((a, b) => {
+      const va = val(a), vb = val(b)
+      if (va === null && vb !== null) return 1
+      if (vb === null && va !== null) return -1
+      if (va !== null && vb !== null && va !== vb) return (va < vb ? -1 : 1) * dir
+      return String(a.id).localeCompare(String(b.id))
     })
-    return Array.from(envSet).sort((a, b) => a.localeCompare(b))
-  }, [data?.items])
+  }, [filtered, sortKey, sortDir])
 
-  // Client-side search filter
-  const filteredApps = useMemo(() => {
-    if (!data?.items) return []
-    if (!search.trim()) return data.items
-    const q = search.toLowerCase()
-    return data.items.filter((app: any) =>
-      app.name?.toLowerCase().includes(q) ||
-      (app.projectName || app.project || '').toLowerCase().includes(q)
-    )
-  }, [data?.items, search])
+  const pages = Math.max(1, Math.ceil(sorted.length / pageSize))
+  const safePage = Math.min(page, pages)
+  const pageRows = sorted.slice((safePage - 1) * pageSize, safePage * pageSize)
 
-  const updateFilter = (key: string, value: string) => {
+  /** Writes params; any filter change resets to page one. */
+  function update(patch: Record<string, string | number | null>, keepPage = false) {
     const next = new URLSearchParams(searchParams)
-    if (value) next.set(key, value)
-    else next.delete(key)
-    setSearchParams(next)
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === null || v === '' || v === undefined) next.delete(k)
+      else next.set(k, String(v))
+    }
+    if (!keepPage && !('page' in patch)) next.delete('page')
+    // Changing project clears an environment that may not exist there.
+    if ('project' in patch) next.delete('environment')
+    setSearchParams(next, { replace: 'q' in patch })
   }
 
-  const hasActiveFilters = projectFilter || envFilter
+  const onSort = (key: string) => {
+    const k = key as SortKey
+    // Numeric/time columns start descending (largest/newest first); names start ascending.
+    const nextDir = sortKey === k ? (sortDir === 'asc' ? 'desc' : 'asc') : k === 'name' ? 'asc' : 'desc'
+    const value = (nextDir === 'desc' ? '-' : '') + k
+    update({ sort: value === 'name' ? null : value }) // ascending name is the default
+  }
+
+  const hasActiveFilters = !!(projectFilter || envFilter || statusFilter || q)
+  const clearFilters = () => {
+    const next = new URLSearchParams()
+    if (view === 'grid') next.set('view', 'grid')
+    setSearchParams(next)
+    setSearchDraft('')
+  }
+
+  // Back from detail restores scroll position for this exact view.
+  const scrollKey = `vesta-apps-scroll:${location.search}`
+  const restored = useRef(false)
+  useLayoutEffect(() => {
+    if (restored.current || isLoading) return
+    restored.current = true
+    const y = Number(sessionStorage.getItem(scrollKey) || 0)
+    const main = document.getElementById('main')
+    if (main && y) main.scrollTop = y
+  }, [isLoading, scrollKey])
+  useEffect(() => () => {
+    const main = document.getElementById('main')
+    if (main) sessionStorage.setItem(scrollKey, String(main.scrollTop))
+  }, [scrollKey])
+
+  const detailHref = (id: string) => ({ pathname: `/apps/${id}`, search: searchParams.toString() ? `?${searchParams}` : '' })
+  const statusLabel = statusFilter === 'problems' ? 'Reported problems' : statusFilter ? phaseMeta(statusFilter).label : ''
+
+  /* ------------------------------------------------------------ columns */
+
+  const columns: Column<any>[] = [
+    {
+      key: 'name',
+      header: 'App',
+      sortable: true,
+      cell: (r) => (
+        <Link to={detailHref(r.id)} className="block min-w-0 max-w-[280px] text-body font-medium text-text-primary hover:underline underline-offset-4 decoration-border-strong truncate" title={r.name}>
+          {r.name}
+        </Link>
+      ),
+    },
+    { key: 'project', header: 'Project', className: 'hidden lg:table-cell', cell: (r) => <span className="font-mono text-tech text-text-secondary">{r.projectLabel || <Missing why="No project" />}</span> },
+    {
+      key: 'env',
+      header: 'Environment',
+      cell: (r) => r.envs.length ? (
+        <div className="flex flex-wrap gap-1">{r.envs.map((e: string) => <span key={e} className="chip">{e}</span>)}</div>
+      ) : <Missing why="No environments" />,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (r) => (
+        <div className="flex flex-col items-start gap-0.5">
+          <StatusBadge phase={r.phase} />
+          {r.status?.reason && isProblem(r.phase) && (
+            <span className="font-mono text-[12px] text-status-failed truncate max-w-[200px]" title={r.status.message || r.status.reason}>{r.status.reason}</span>
+          )}
+        </div>
+      ),
+    },
+    { key: 'ready', header: 'Ready pods', align: 'right', className: 'hidden md:table-cell', cell: (r) => <Ready health={r.health} loaded={!!health} /> },
+    {
+      key: 'restarts', header: 'Restarts', align: 'right', sortable: true, className: 'hidden xl:table-cell',
+      cell: (r) => r.health ? <span className={r.health.restarts > 0 ? 'text-text-primary' : 'text-text-tertiary'}>{r.health.restarts ?? 0}</span> : <Missing why="Restart count unavailable" />,
+    },
+    {
+      key: 'deployed', header: 'Last deployed', align: 'right', sortable: true, className: 'hidden lg:table-cell',
+      cell: (r) => r.deployedAt ? (
+        <Tooltip content={exactTime(r.deployedAt)}>
+          <time tabIndex={0} dateTime={new Date(r.deployedAt).toISOString()} className="text-text-secondary whitespace-nowrap">{timeAgo(r.deployedAt)}</time>
+        </Tooltip>
+      ) : <Missing why="Never deployed or unknown" />,
+    },
+    {
+      key: 'menu', header: <span className="sr-only">Actions</span>, align: 'right', className: 'w-14',
+      cell: (r) => (
+        <Menu
+          label={`Actions for ${r.name}`}
+          triggerClassName="btn-ghost w-8 h-8 px-0"
+          items={[
+            { label: 'Open', icon: 'arrowRight', onSelect: () => navigate(detailHref(r.id)) },
+            { label: 'Logs', icon: 'logs', to: `/apps/${r.id}?tab=logs` },
+            { label: 'Builds', icon: 'rocket', to: `/apps/${r.id}?tab=builds` },
+            { label: 'Metrics', icon: 'activity', to: `/apps/${r.id}?tab=metrics` },
+          ]}
+        />
+      ),
+    },
+  ]
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-text-secondary">
-          {filteredApps.length}{filteredApps.length !== (data?.total ?? 0) ? ` / ${data?.total ?? 0}` : ''} application{(data?.total ?? 0) !== 1 ? 's' : ''}
-        </p>
-        {role !== 'viewer' && (
-          <button onClick={() => setShowCreateApp(!showCreateApp)} className="btn-primary text-xs">
-            <span className="flex items-center gap-1.5">
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-              </svg>
-              Create App
-            </span>
-          </button>
+    <div className="space-y-4">
+      <PageHeader
+        title={<>Apps <span className="text-text-tertiary font-normal tabular-nums">{isLoading ? '' : filtered.length === rows.length ? rows.length : `${filtered.length} of ${rows.length}`}</span></>}
+        actions={role !== 'viewer' && (
+          <Button variant="primary" icon={showCreateApp ? 'close' : 'plus'} onClick={() => setShowCreateApp((s) => !s)} aria-expanded={showCreateApp}>
+            {showCreateApp ? 'Cancel' : 'Create app'}
+          </Button>
         )}
-      </div>
+      />
 
-      {showCreateApp && (
-        <CreateAppInline onClose={() => setShowCreateApp(false)} />
-      )}
+      {showCreateApp && <CreateAppInline onClose={() => setShowCreateApp(false)} />}
 
-      {/* Filters & Search Bar */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[200px] max-w-sm">
-          <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-tertiary pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-          </svg>
+      {/* ------------------------------------------------------ toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[200px] sm:max-w-sm">
+          <Icon name="search" className="absolute left-3 top-1/2 -translate-y-1/2 text-text-tertiary pointer-events-none" />
+          <label htmlFor="apps-search" className="sr-only">Search apps</label>
           <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search apps..."
-            className="input-field pl-9 w-full"
+            id="apps-search"
+            type="search"
+            value={searchDraft}
+            onChange={(e) => setSearchDraft(e.target.value)}
+            placeholder="Search by name or project"
+            className="input-field pl-9"
           />
         </div>
-        <select
-          value={projectFilter}
-          onChange={(e) => updateFilter('project', e.target.value)}
-          className="input-field text-xs w-44"
-        >
-          <option value="">All Projects</option>
-          {projects?.items?.map((p: any) => (
-            <option key={p.id || p.name} value={p.name}>{p.displayName || p.name}</option>
-          ))}
-        </select>
-        <select
-          value={envFilter}
-          onChange={(e) => updateFilter('environment', e.target.value)}
-          className="input-field text-xs w-44"
-        >
-          <option value="">All Environments</option>
-          {allEnvironments.map((env) => (
-            <option key={env} value={env}>{env}</option>
-          ))}
-        </select>
-        {hasActiveFilters && (
-          <button
-            onClick={() => setSearchParams({})}
-            className="text-[11px] text-accent hover:text-accent-glow transition-colors font-mono"
-          >
-            Clear filters
-          </button>
-        )}
-      </div>
-
-      {isLoading && <Spinner />}
-
-      {!isLoading && filteredApps.length === 0 && (
-        <div className="card px-6 py-16 text-center gradient-border">
-          <div className="w-12 h-12 rounded-xl bg-surface-3 border border-border flex items-center justify-center mx-auto mb-4">
-            <svg className="w-5 h-5 text-text-tertiary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-            </svg>
-          </div>
-          <p className="text-sm text-text-secondary font-medium">{search || hasActiveFilters ? 'No matching apps' : 'No apps yet'}</p>
-          <p className="text-xs text-text-tertiary mt-1.5">{search || hasActiveFilters ? 'Try adjusting your filters.' : 'Create one from a project.'}</p>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredApps.map((app: any, i: number) => {
-          const envs = (app.environments || []).map((e: any) => (typeof e === 'string' ? e : e.name))
-          const subtitle = app.status?.url || app.status?.currentImage || app.spec?.image
-          return (
-            <Link
-              key={app.id}
-              to={{ pathname: `/apps/${app.id}`, search: searchParams.toString() }}
-              className="card-hover top-sheen p-5 h-full flex flex-col group relative overflow-hidden animate-slide-up"
-              style={{ animationDelay: `${i * 0.04}s` }}
+        <FilterSelect label="Project" value={projectFilter} onChange={(v) => update({ project: v })}
+          options={[{ value: '', label: 'All projects' }, ...(projects?.items ?? []).map((p: any) => ({ value: p.name, label: p.displayName || p.name }))]} />
+        <FilterSelect label="Environment" value={envFilter} onChange={(v) => update({ environment: v })}
+          options={[{ value: '', label: 'All environments' }, ...allEnvironments.map((e) => ({ value: e, label: e }))]} />
+        <FilterSelect label="Status" value={statusFilter} onChange={(v) => update({ status: v })}
+          options={[
+            { value: '', label: 'All statuses' },
+            { value: 'problems', label: 'Reported problems' },
+            ...presentPhases.map((p) => ({ value: p, label: phaseMeta(p).label })),
+            ...(statusFilter && statusFilter !== 'problems' && !presentPhases.includes(statusFilter) ? [{ value: statusFilter, label: phaseMeta(statusFilter).label }] : []),
+          ]} />
+        {hasActiveFilters && <Button variant="ghost" icon="close" onClick={clearFilters}>Clear filters</Button>}
+        <div className="ml-auto flex items-center rounded-control border border-border bg-surface-2 p-0.5" role="group" aria-label="View">
+          {(['table', 'grid'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => update({ view: v === 'table' ? null : v }, true)}
+              aria-pressed={view === v}
+              aria-label={v === 'table' ? 'Table view' : 'Grid view'}
+              title={v === 'table' ? 'Table view' : 'Grid view'}
+              className={`w-8 h-8 inline-flex items-center justify-center rounded-[6px] transition-colors ${view === v ? 'bg-surface-4 text-text-primary' : 'text-text-tertiary hover:text-text-primary'}`}
             >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-surface-3 border border-border/80 flex items-center justify-center text-xs font-mono font-semibold text-text-secondary shrink-0 group-hover:text-accent group-hover:bg-accent/10 group-hover:border-accent/25 transition-all duration-300">
-                    {app.name?.charAt(0)?.toUpperCase() || 'A'}
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-text-primary truncate group-hover:text-accent transition-colors duration-200">
-                      {app.name}
-                    </h3>
-                    <p className="text-[11px] text-text-tertiary font-mono truncate mt-0.5">
-                      {app.projectName || app.project || '—'}
-                    </p>
-                  </div>
-                </div>
-                <StatusBadge phase={app.status?.phase} />
-              </div>
-
-              {envs.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-4">
-                  {envs.map((name: string) => (
-                    <span key={name} className="chip">{name}</span>
-                  ))}
-                </div>
-              )}
-
-              {/* Footer is bottom-anchored so cards in a row line up whatever they carry.
-                  When an app is unhealthy the cause matters more than its image. */}
-              <div className="mt-auto flex items-center justify-between gap-3 pt-4 mt-5 border-t border-border/50">
-                {app.status?.reason ? (
-                  <span
-                    className="text-[11px] font-mono text-status-failed truncate"
-                    title={app.status.message || app.status.reason}
-                  >
-                    {app.status.reason}
-                  </span>
-                ) : (
-                  <span className="text-[11px] font-mono text-text-tertiary truncate" title={subtitle || undefined}>
-                    {subtitle || 'not deployed'}
-                  </span>
-                )}
-                <svg className="w-3.5 h-3.5 shrink-0 text-text-quaternary group-hover:text-accent group-hover:translate-x-0.5 transition-all duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-                </svg>
-              </div>
-            </Link>
-          )
-        })}
+              <Icon name={v === 'table' ? 'list' : 'grid'} />
+            </button>
+          ))}
+        </div>
       </div>
+
+      {/* ------------------------------------------------------ results */}
+      {isError && !data ? (
+        <Panel><ErrorState title="Couldn’t load apps" error={error} onRetry={() => refetch()} /></Panel>
+      ) : isLoading ? (
+        view === 'table' ? <Panel bodyClassName="p-0"><SkeletonRows rows={8} cols={5} /></Panel> : <Spinner label="Loading apps" />
+      ) : filtered.length === 0 ? (
+        <Panel>
+          {rows.length === 0 && !hasActiveFilters ? (
+            <EmptyState
+              title="No apps yet"
+              body="Create an app inside a project to deploy it."
+              action={role !== 'viewer' ? <Button variant="primary" icon="plus" onClick={() => setShowCreateApp(true)}>Create app</Button> : undefined}
+            />
+          ) : (
+            <EmptyState
+              icon="search"
+              title="No matching apps"
+              body={<>Nothing matches{q ? <> “{q}”</> : null}{statusLabel ? <> with status {statusLabel.toLowerCase()}</> : null}{envFilter ? <> in {envFilter}</> : null}. Try a broader search or clear the filters.</>}
+              action={<Button onClick={clearFilters}>Clear filters</Button>}
+            />
+          )}
+        </Panel>
+      ) : view === 'table' ? (
+        <Panel bodyClassName="p-0">
+          {/* Narrow screens: stacked summaries (name, environment, status, readiness). */}
+          <ul className="md:hidden divide-y divide-border">
+            {pageRows.map((r: any) => (
+              <li key={r.id}>
+                <Link to={detailHref(r.id)} className="flex items-start gap-3 px-4 py-3 min-h-[56px] hover:bg-surface-3 transition-colors">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-body font-medium text-text-primary truncate">{r.name}</p>
+                    <p className="mt-1 flex flex-wrap gap-1">{r.envs.length ? r.envs.map((e: string) => <span key={e} className="chip">{e}</span>) : <span className="text-meta text-text-tertiary">No environments</span>}</p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <StatusBadge phase={r.phase} />
+                    <span className="text-meta"><Ready health={r.health} loaded={!!health} /></span>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden md:block">
+            <DataTable
+              columns={columns}
+              rows={pageRows}
+              rowKey={(r) => r.id}
+              sort={{ key: sortKey, dir: sortDir }}
+              onSort={onSort}
+              caption="Apps"
+            />
+          </div>
+          <Pagination
+            page={safePage}
+            pageSize={pageSize}
+            total={sorted.length}
+            onPage={(p) => { update({ page: p > 1 ? p : null }); document.getElementById('main')?.scrollTo({ top: 0 }) }}
+            onPageSize={(s) => update({ size: s === 25 ? null : s })}
+            noun="apps"
+          />
+        </Panel>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {pageRows.map((r: any) => <AppCard key={r.id} app={r} to={detailHref(r.id)} health={health ? r.health : undefined} />)}
+          </div>
+          <Panel bodyClassName="p-0">
+            <Pagination page={safePage} pageSize={pageSize} total={sorted.length} onPage={(p) => update({ page: p > 1 ? p : null })} onPageSize={(s) => update({ size: s === 25 ? null : s })} noun="apps" />
+          </Panel>
+        </>
+      )}
     </div>
   )
 }
 
-/* ── Create App (inline on Apps page) ── */
+/* ---------------------------------------------------------------- parts */
+
+function FilterSelect({ label, value, onChange, options }: {
+  label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]
+}) {
+  return (
+    <label className="relative flex-1 min-w-[120px] sm:flex-none">
+      <span className="sr-only">{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)} className={`input-field sm:w-auto sm:min-w-[150px] sm:max-w-[200px] ${value ? 'border-accent/60' : ''}`}>
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </label>
+  )
+}
+
+function Missing({ why }: { why: string }) {
+  return <span className="text-text-tertiary" title={why} aria-label={why}>—</span>
+}
+
+function Ready({ health, loaded }: { health?: any; loaded: boolean }) {
+  if (!loaded || !health) return <Missing why="Readiness unavailable" />
+  const ready = health.readyPods ?? 0
+  const desired = health.totalPods ?? 0
+  if (desired === 0) return <span className="text-text-tertiary whitespace-nowrap">None requested</span>
+  return (
+    <span className="tabular-nums whitespace-nowrap" aria-label={`${ready} of ${desired} pods ready`}>
+      <span className={ready >= desired ? 'text-text-primary' : ready === 0 ? 'text-status-failed' : 'text-status-pending'}>{ready}</span>
+      <span className="text-text-tertiary">/{desired}</span>
+    </span>
+  )
+}
+
+function AppCard({ app, to, health }: { app: any; to: any; health?: any }) {
+  const image: string | undefined = app.status?.currentImage
+  return (
+    <Link to={to} className="card-hover p-4 flex flex-col gap-3 group">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-body font-semibold text-text-primary truncate" title={app.name}>{app.name}</h3>
+          <p className="font-mono text-[12px] text-text-tertiary truncate">{app.projectLabel || '—'}</p>
+        </div>
+        <StatusBadge phase={app.phase} />
+      </div>
+      {app.envs.length > 0 && (
+        <div className="flex flex-wrap gap-1">{app.envs.map((e: string) => <span key={e} className="chip">{e}</span>)}</div>
+      )}
+      <dl className="mt-auto grid grid-cols-2 gap-3 pt-3 border-t border-border text-meta">
+        <div>
+          <dt className="text-text-tertiary">Ready pods</dt>
+          <dd className="mt-0.5"><Ready health={health} loaded={!!health} /></dd>
+        </div>
+        <div>
+          <dt className="text-text-tertiary">Last deployed</dt>
+          <dd className="mt-0.5 text-text-secondary" title={app.deployedAt ? exactTime(app.deployedAt) : undefined}>{app.deployedAt ? timeAgo(app.deployedAt) : '—'}</dd>
+        </div>
+      </dl>
+      {app.status?.reason && isProblem(app.phase) ? (
+        <p className="font-mono text-[12px] text-status-failed truncate" title={app.status.message || app.status.reason}>{app.status.reason}</p>
+      ) : image ? (
+        <p className="font-mono text-[12px] text-text-tertiary truncate" title={image}>{image}</p>
+      ) : null}
+    </Link>
+  )
+}
+
+/* ── Create App (inline on Apps page). Workflow unchanged. ── */
 
 function CreateAppInline({ onClose }: { onClose: () => void }) {
   const [selectedProject, setSelectedProject] = useState('')
@@ -222,81 +437,44 @@ function CreateAppInline({ onClose }: { onClose: () => void }) {
   const hasEnvs = (environments?.items?.length ?? 0) > 0
 
   return (
-    <div className="card p-5 space-y-4 animate-slide-up">
-      <h4 className="text-sm font-semibold text-text-secondary">Create App</h4>
+    <Panel title="Create app" icon="plus" className="animate-fade-in">
+      <div className="space-y-4">
+        <div className="max-w-sm">
+          <label className="label" htmlFor="create-app-project">Project</label>
+          <select
+            id="create-app-project"
+            value={selectedProject}
+            onChange={(e) => setSelectedProject(e.target.value)}
+            className="input-field"
+          >
+            <option value="">Select a project…</option>
+            {projects?.items?.map((p: any) => (
+              <option key={p.id || p.name} value={p.id || p.name}>{p.displayName || p.name}</option>
+            ))}
+          </select>
+        </div>
 
-      <div>
-        <label className="label">Project</label>
-        <select
-          value={selectedProject}
-          onChange={(e) => setSelectedProject(e.target.value)}
-          className="input-field w-full"
-        >
-          <option value="">Select a project…</option>
-          {projects?.items?.map((p: any) => (
-            <option key={p.id || p.name} value={p.id || p.name}>{p.displayName || p.name}</option>
-          ))}
-        </select>
+        {selectedProject && environments && !hasEnvs && (
+          <Notice tone="warning" title="This project has no environments">
+            Add an environment to the project before creating an app.{' '}
+            <Link to={`/projects/${selectedProject}`} className="link">Go to project</Link>
+          </Notice>
+        )}
+
+        {selectedProject && hasEnvs && (
+          <CreateAppForm
+            projectId={selectedProject}
+            environments={environments?.items || []}
+            onClose={onClose}
+          />
+        )}
+
+        {!selectedProject && (
+          <div className="flex gap-2 pt-1">
+            <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          </div>
+        )}
       </div>
-
-      {selectedProject && !hasEnvs && (
-        <div className="rounded-lg border border-status-pending/30 bg-status-pending-bg px-4 py-3">
-          <p className="text-xs text-status-pending">This project has no environments. Add an environment to the project before creating an app.</p>
-          <Link to={`/projects/${selectedProject}`} className="text-xs text-accent hover:text-accent-glow mt-1 inline-block font-mono">
-            Go to project &rarr;
-          </Link>
-        </div>
-      )}
-
-      {selectedProject && hasEnvs && (
-        <CreateAppForm
-          projectId={selectedProject}
-          environments={environments?.items || []}
-          onClose={onClose}
-        />
-      )}
-
-      {!selectedProject && (
-        <div className="flex gap-3 pt-1">
-          <button type="button" onClick={onClose} className="btn-ghost">Cancel</button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function StatusBadge({ phase }: { phase?: string }) {
-  const p = phase || 'Pending'
-  const styles =
-    p === 'Running'
-      ? 'bg-status-running-bg text-status-running border border-status-running/10'
-      : p === 'Failed' || p === 'CrashLoopBackOff'
-      ? 'bg-status-failed-bg text-status-failed border border-status-failed/10'
-      : p === 'Degraded'
-      ? 'bg-status-degraded-bg text-status-degraded border border-status-degraded/10'
-      : p === 'Sleeping' || p === 'Stopped'
-      ? 'bg-status-sleeping-bg text-status-sleeping border border-status-sleeping/10'
-      : p === 'Deploying'
-      ? 'bg-status-pending-bg text-status-pending border border-status-pending/10'
-      : 'bg-status-pending-bg text-status-pending border border-status-pending/10'
-
-  return (
-    <span className={`status-badge ${styles}`}>
-      {p === 'Running' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
-      {p === 'Deploying' && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current animate-glow-pulse" />}
-      {p}
-    </span>
-  )
-}
-
-function Spinner() {
-  return (
-    <div className="flex items-center justify-center py-16">
-      <div className="relative">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 border border-accent/20 flex items-center justify-center animate-glow-pulse">
-          <div className="w-2.5 h-2.5 rounded bg-accent" />
-        </div>
-      </div>
-    </div>
+    </Panel>
   )
 }

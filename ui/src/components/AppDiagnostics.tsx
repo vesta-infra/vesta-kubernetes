@@ -43,7 +43,7 @@ export default function AppDiagnostics({ appId, phase }: { appId: string; phase?
   const hasFindings = allIssues.length > 0 || environments.some((e: any) => (e.events ?? []).length > 0)
 
   return (
-    <section className="card top-sheen p-5 border-status-failed/20">
+    <section className="card p-5 border-status-failed/20">
       <div className="flex items-start justify-between gap-4 mb-4">
         <div className="min-w-0">
           <h3 className="section-title">Why it's not running</h3>
@@ -84,7 +84,7 @@ export default function AppDiagnostics({ appId, phase }: { appId: string; phase?
           return (
             <div key={env.environment}>
               <div className="flex items-center gap-2 mb-2.5">
-                <span className="text-[11px] font-mono uppercase tracking-wider text-text-secondary">{env.environment}</span>
+                <span className="text-[12px] text-text-secondary">{env.environment}</span>
                 <span className="chip tabular">{env.readyPods}/{env.totalPods} pods ready</span>
               </div>
 
@@ -118,7 +118,7 @@ export default function AppDiagnostics({ appId, phase }: { appId: string; phase?
 
               {events.length > 0 && (
                 <div className="mt-3">
-                  <p className="text-[10px] font-mono uppercase tracking-[0.16em] text-text-quaternary mb-2">
+                  <p className="text-[12px] text-text-quaternary mb-2">
                     Recent cluster warnings
                   </p>
                   <div className="space-y-1">

@@ -117,7 +117,7 @@ export default function SecuritySection() {
       </p>
 
       <div className="mb-6">
-        <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-3">
+        <h4 className="text-[12px] text-text-tertiary mb-3">
           Pod hardening
         </h4>
 
@@ -130,13 +130,13 @@ export default function SecuritySection() {
                 onClick={() => chooseProfile(p.value)}
                 disabled={save.isPending}
                 className={`w-full text-left px-4 py-3 rounded-lg border transition-colors ${
-                  active
-                    ? 'border-accent bg-accent-muted'
-                    : 'border-border hover:border-border-hover'
-                }`}
+ active
+ ? 'border-accent bg-accent-muted'
+ : 'border-border hover:border-border-hover'
+ }`}
               >
                 <div className="flex items-baseline justify-between">
-                  <span className={`text-sm ${active ? 'text-accent' : 'text-text-primary'}`}>
+                  <span className={`text-sm ${active ? 'text-text-primary' : 'text-text-primary'}`}>
                     {p.label}
                   </span>
                   <span className="text-[11px] text-text-secondary">{p.summary}</span>
@@ -170,7 +170,7 @@ export default function SecuritySection() {
       </div>
 
       <div className="mb-6">
-        <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-3">
+        <h4 className="text-[12px] text-text-tertiary mb-3">
           Default secret scope
         </h4>
 
@@ -194,7 +194,7 @@ export default function SecuritySection() {
       </div>
 
       <div>
-        <h4 className="text-[10px] font-mono text-text-tertiary uppercase tracking-wider mb-3">
+        <h4 className="text-[12px] text-text-tertiary mb-3">
           Network isolation
         </h4>
 

@@ -54,7 +54,7 @@ function Bar({ entry, max, currency }: { entry: CostEntry; max: number; currency
   const parts = [
     { key: 'cpu', value: entry.cost.cpu, className: 'bg-accent' },
     { key: 'memory', value: entry.cost.memory, className: 'bg-accent/55' },
-    { key: 'storage', value: entry.cost.storage, className: 'bg-accent/25' },
+    { key: 'storage', value: entry.cost.storage, className: 'bg-surface-4' },
   ]
 
   return (
@@ -172,7 +172,7 @@ export default function CostSection({ projectId }: { projectId: string }) {
           <div className="flex items-baseline gap-6 pb-4 mb-2 border-b border-border">
             <div>
               <div className="text-lg font-mono text-text-primary">{money(data?.total, currency)}</div>
-              <div className="text-[10px] text-text-tertiary uppercase tracking-wide">
+              <div className="text-[12px] text-text-tertiary">
                 measured over {WINDOWS.find(w => w.value === window)?.label ?? window}
               </div>
             </div>
@@ -180,13 +180,13 @@ export default function CostSection({ projectId }: { projectId: string }) {
               <div className="text-lg font-mono text-text-secondary">
                 {money(data?.projectedMonthly, currency)}
               </div>
-              <div className="text-[10px] text-text-tertiary uppercase tracking-wide">
+              <div className="text-[12px] text-text-tertiary">
                 projected monthly
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 pb-1 text-[10px] text-text-tertiary uppercase tracking-wide">
+          <div className="flex items-center gap-3 pb-1 text-[12px] text-text-tertiary">
             <div className="w-40 shrink-0">{groupBy === 'app' ? 'App' : 'Environment'}</div>
             <div className="flex-1">cpu / memory / storage</div>
             <div className="w-24 text-right">Cost</div>
@@ -210,7 +210,7 @@ export default function CostSection({ projectId }: { projectId: string }) {
               {data.rates.memoryGiBHour.toFixed(5)}/GiB-hour.{' '}
               {isAdmin ? (
                 <>
-                  <Link to="/settings?tab=cost" className="text-accent hover:text-accent-glow">Set your node's monthly cost</Link>{' '}
+                  <Link to="/settings?tab=cost" className="text-text-primary hover:underline underline-offset-4">Set your node's monthly cost</Link>{' '}
                   to price this cluster rather than a generic one.
                 </>
               ) : (

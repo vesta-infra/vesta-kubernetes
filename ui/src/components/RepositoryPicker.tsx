@@ -115,7 +115,7 @@ export function RepositoryPicker({
       )}
 
       {onClear && (
-        <button type="button" onClick={onClear} className="text-[11px] text-text-tertiary hover:text-accent">
+        <button type="button" onClick={onClear} className="text-[11px] text-text-tertiary hover:text-text-primary">
           Enter a repository manually instead
         </button>
       )}
@@ -130,7 +130,7 @@ export function RepositoryPicker({
           type="button"
           onClick={refresh}
           disabled={isFetching}
-          className="text-[11px] text-text-tertiary hover:text-accent disabled:text-text-quaternary"
+          className="text-[11px] text-text-tertiary hover:text-text-primary disabled:text-text-quaternary"
         >
           {isFetching ? 'Refreshing…' : 'Refresh list'}
         </button>
@@ -168,7 +168,7 @@ function ConnectMoreRepos({ provider }: { provider: string }) {
           href={c.installUrl}
           target="_blank"
           rel="noreferrer"
-          className="text-[11px] text-accent hover:text-accent-glow"
+          className="text-[11px] text-text-primary hover:underline underline-offset-4"
           title={
             c.provider === 'github'
               ? 'Grant the Vesta app access to more repositories, then use Refresh list'

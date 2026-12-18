@@ -42,7 +42,7 @@ export default function UpdateBanner() {
   }
 
   return (
-    <div className="flex items-center gap-3 px-4 py-2.5 bg-accent/10 border border-accent/20 rounded-lg mb-4">
+    <div className="flex items-center gap-3 px-4 py-2.5 bg-surface-4 border border-border-hover rounded-lg mb-4">
       <span className="text-xs text-text-primary">
         Vesta <span className="font-mono">{data.latest}</span> is available — you are running{' '}
         <span className="font-mono">{data.current}</span>.
@@ -53,12 +53,12 @@ export default function UpdateBanner() {
             href={data.releaseNotesUrl}
             target="_blank"
             rel="noreferrer noopener"
-            className="text-xs text-accent hover:text-accent-glow font-mono"
+            className="text-xs text-text-primary hover:underline underline-offset-4 font-mono"
           >
             Release notes
           </a>
         )}
-        <a href="/settings?tab=system" className="text-xs text-accent hover:text-accent-glow font-mono">
+        <a href="/settings?tab=system" className="text-xs text-text-primary hover:underline underline-offset-4 font-mono">
           Update
         </a>
         <button onClick={dismiss} className="text-xs text-text-tertiary hover:text-text-secondary font-mono">

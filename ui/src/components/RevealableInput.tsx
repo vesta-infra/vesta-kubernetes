@@ -25,7 +25,7 @@ export default function RevealableInput({
       <button
         type="button"
         onClick={() => setRevealed((v) => !v)}
-        className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-text-tertiary hover:text-accent transition-colors"
+        className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-text-tertiary hover:text-text-primary transition-colors"
         aria-label={revealed ? 'Hide secret value' : 'Reveal secret value'}
       >
         {revealed ? 'Hide' : 'Show'}

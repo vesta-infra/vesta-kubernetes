@@ -177,3 +177,62 @@ func TestEveryScopedRouteCarriesAGate(t *testing.T) {
 			"canSecrets/canAdmin, or RequireRole(\"admin\") if it is not project-scoped", r)
 	}
 }
+
+// registeredAuthRoutes reads main.go for every "METHOD /api/v1/path" registered on the
+// authenticated group, with the source line that registers it. Read as text for the same
+// reason as TestEveryScopedRouteCarriesAGate: the full router cannot be built without a
+// database, and gin does not expose a route's middleware chain.
+func registeredAuthRoutes(t *testing.T) map[string]string {
+	t.Helper()
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Skipf("cannot read main.go: %v", err)
+	}
+	re := regexp.MustCompile(`auth\.(GET|POST|PUT|DELETE)\("([^"]*)"`)
+	out := make(map[string]string)
+	for _, line := range strings.Split(string(src), "\n") {
+		if m := re.FindStringSubmatch(line); m != nil {
+			out[m[1]+" /api/v1"+m[2]] = line
+		}
+	}
+	return out
+}
+
+// A misspelled route in the scope table fails nothing by itself: that route falls back to
+// its method default, so a secret-reveal endpoint would need only "read". Startup checks
+// this too; the test catches it before a deploy.
+func TestEveryAPIKeyScopeRouteIsRegistered(t *testing.T) {
+	routes := registeredAuthRoutes(t)
+	for _, spec := range middleware.APIKeyRouteSpecs() {
+		if _, ok := routes[spec.Method+" "+spec.Pattern]; !ok {
+			t.Errorf("API key scope table names %s %s, which main.go does not register", spec.Method, spec.Pattern)
+		}
+	}
+}
+
+// Both checks run on a request, so a per-route RequireScope that disagrees with the table
+// quietly narrows a route: RequireScope("deploy", "write") on a route the table treats as
+// "write" would lock out every deploy-only key. The table may only be stricter, and only
+// by requiring admin.
+func TestRouteScopesAgreeWithAPIKeyScopeTable(t *testing.T) {
+	scopeCall := regexp.MustCompile(`RequireScope\(([^)]*)\)`)
+	for route, line := range registeredAuthRoutes(t) {
+		m := scopeCall.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		var perRoute []string
+		for _, s := range strings.Split(m[1], ",") {
+			perRoute = append(perRoute, strings.Trim(strings.TrimSpace(s), `"`))
+		}
+		method, pattern, _ := strings.Cut(route, " ")
+		central := middleware.RequiredAPIKeyScopes(method, pattern)
+
+		if strings.Join(central, ",") == "admin" {
+			continue
+		}
+		if strings.Join(central, ",") != strings.Join(perRoute, ",") {
+			t.Errorf("%s: RequireScope(%v) disagrees with the API key scope table %v", route, perRoute, central)
+		}
+	}
+}

@@ -181,7 +181,7 @@ export default function MFAEnrollment({ totpAvailable, onEnrolled, onCancel, rea
       <div className="flex items-center justify-between text-xs">
         {method !== 'choose' ? (
           <button type="button" onClick={() => { setMethod('choose'); setError(''); setEnrollment(null) }}
-                  className="text-accent hover:text-accent-glow font-mono">
+                  className="text-text-primary hover:underline underline-offset-4 font-mono">
             Choose another method
           </button>
         ) : <span />}

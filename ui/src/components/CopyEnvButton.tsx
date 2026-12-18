@@ -63,8 +63,8 @@ export default function CopyEnvButton({ values, label = 'Copy as .env', classNam
       disabled={count === 0}
       title={state === 'failed' ? 'Clipboard unavailable — this page must be served over HTTPS' : undefined}
       className={`text-xs transition-colors font-mono disabled:opacity-40 disabled:cursor-not-allowed ${
-        state === 'failed' ? 'text-status-failed' : 'text-accent hover:text-accent-glow'
-      } ${className}`}
+ state === 'failed' ? 'text-status-failed' : 'text-text-primary hover:underline underline-offset-4'
+ } ${className}`}
     >
       {state === 'copied' ? `Copied ${count} line${count !== 1 ? 's' : ''}` : state === 'failed' ? 'Copy failed' : label}
     </button>
