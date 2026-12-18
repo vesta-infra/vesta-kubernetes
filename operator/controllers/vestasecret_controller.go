@@ -34,6 +34,17 @@ type VestaSecretReconciler struct {
 	//
 	// Nil falls back to the cached client, which keeps the zero value usable in tests.
 	APIReader client.Reader
+
+	// ECR exchanges an IAM access key for an Amazon ECR registry login. Nil means the real
+	// AWS API; tests substitute a fake.
+	ECR ECRTokenSource
+}
+
+func (r *VestaSecretReconciler) ecrTokens() ECRTokenSource {
+	if r.ECR != nil {
+		return r.ECR
+	}
+	return AWSECRTokenSource{}
 }
 
 // reader returns the uncached reader when one is configured.
@@ -80,6 +91,9 @@ func (r *VestaSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// than once; each call resets it before rebuilding the data map.
 	var invalidKeys []string
 
+	// Set when the Secret holds an ECR token: when to replace it, and when it expires.
+	var ecrRefresh, ecrExpires time.Time
+
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      vs.Name,
@@ -117,6 +131,11 @@ func (r *VestaSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				if err != nil {
 					return fmt.Errorf("resolve registry password: %w", err)
 				}
+				if IsECRCredential(vs.Spec.DockerConfig) {
+					ecrRefresh, ecrExpires, err = r.applyECRToken(ctx, secret, vs.Spec.DockerConfig, password)
+					return errOrOwner(err, &vs, secret, r.Scheme)
+				}
+				clearECRAnnotations(secret)
 				dockerJSON, err := buildDockerConfigJSON(vs.Spec.DockerConfig, password)
 				if err != nil {
 					return fmt.Errorf("build docker config: %w", err)
@@ -156,11 +175,79 @@ func (r *VestaSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	vs.Status.InvalidKeys = invalidKeys
 	vs.Status.LastSyncedAt = time.Now().UTC().Format(time.RFC3339)
 	vs.Status.SecretName = secret.Name
+	vs.Status.TokenExpiresAt = ""
+	if !ecrExpires.IsZero() {
+		vs.Status.TokenExpiresAt = ecrExpires.UTC().Format(time.RFC3339)
+	}
 	if err := r.Status().Update(ctx, &vs); err != nil {
 		return ctrl.Result{}, err
 	}
 
+	if !ecrRefresh.IsZero() {
+		// Come back when the token is due for replacement. Nothing else would: the
+		// credential itself does not change.
+		return ctrl.Result{RequeueAfter: ecrRequeueAfter(ecrRefresh, time.Now())}, nil
+	}
 	return ctrl.Result{}, nil
+}
+
+// applyECRToken puts an ECR registry login into the pull Secret, reusing the one already
+// there while it is valid for this key and not yet due for refresh.
+func (r *VestaSecretReconciler) applyECRToken(
+	ctx context.Context, secret *corev1.Secret, dc *vestav1alpha1.DockerSecretConfig, secretAccessKey string,
+) (refreshAt, expiresAt time.Time, err error) {
+	region, ok := ECRRegion(dc.Registry)
+	if !ok {
+		return time.Time{}, time.Time{}, fmt.Errorf(
+			"%q is not an Amazon ECR registry; expected <account>.dkr.ecr.<region>.amazonaws.com", dc.Registry)
+	}
+	if dc.Username == "" || secretAccessKey == "" {
+		return time.Time{}, time.Time{}, fmt.Errorf("an ECR credential needs an access key ID and a secret access key")
+	}
+
+	fingerprint := ecrFingerprint(dc.Registry, dc.Username, secretAccessKey)
+	now := time.Now()
+	if due, ok := reusableECRToken(secret.Annotations, secret.Data, fingerprint, now); ok {
+		expires, _ := time.Parse(time.RFC3339, secret.Annotations[ecrExpiresAnnotation])
+		return due, expires, nil
+	}
+
+	token, err := r.ecrTokens().Token(ctx, region, dc.Username, secretAccessKey)
+	if err != nil {
+		return time.Time{}, time.Time{}, err
+	}
+	login := &vestav1alpha1.DockerSecretConfig{Registry: dc.Registry, Username: token.Username}
+	dockerJSON, err := buildDockerConfigJSON(login, token.Password)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("build docker config: %w", err)
+	}
+	secret.Data = map[string][]byte{".dockerconfigjson": dockerJSON}
+
+	refreshAt = ecrRefreshAt(now, token.ExpiresAt)
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	secret.Annotations[ecrFingerprintAnnotation] = fingerprint
+	secret.Annotations[ecrExpiresAnnotation] = token.ExpiresAt.UTC().Format(time.RFC3339)
+	secret.Annotations[ecrRefreshAnnotation] = refreshAt.UTC().Format(time.RFC3339)
+	return refreshAt, token.ExpiresAt, nil
+}
+
+// clearECRAnnotations drops token bookkeeping from a Secret whose credential is no longer an
+// ECR key, so switching back to ECR later cannot reuse a token on the strength of them.
+func clearECRAnnotations(secret *corev1.Secret) {
+	for _, k := range []string{ecrFingerprintAnnotation, ecrExpiresAnnotation, ecrRefreshAnnotation} {
+		delete(secret.Annotations, k)
+	}
+}
+
+// errOrOwner finishes the mutate function: an error as is, otherwise the owner reference
+// every generated Secret carries.
+func errOrOwner(err error, vs *vestav1alpha1.VestaSecret, secret *corev1.Secret, scheme *runtime.Scheme) error {
+	if err != nil {
+		return err
+	}
+	return controllerutil.SetControllerReference(vs, secret, scheme)
 }
 
 // buildDockerConfigJSON renders the docker config the kubelet reads.

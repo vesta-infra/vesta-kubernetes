@@ -213,6 +213,7 @@ func (h *Handler) collectRegistrySecrets(c *gin.Context, wanted map[string]bool)
 			// has migrated the credential. Reading the raw field would export a bundle
 			// whose credentials silently do not work.
 			Password: h.readRegistryPassword(c.Request.Context(), cfg),
+			Flavor:   getNestedString(cfg, "flavor"),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -329,6 +330,9 @@ func (h *Handler) applyPayload(c *gin.Context, payload *bundle.Payload, projectI
 					"passwordSecretRef": passwordRef,
 				},
 			},
+		}
+		if reg.Flavor != "" {
+			obj["spec"].(map[string]interface{})["dockerConfig"].(map[string]interface{})["flavor"] = reg.Flavor
 		}
 		if _, err := h.K8s.CreateResource(ctx, k8s.VestaSecretGVR, vestaSystemNS, obj); err != nil {
 			return created, fmt.Errorf("creating registry secret %q: %w", reg.Name, err)

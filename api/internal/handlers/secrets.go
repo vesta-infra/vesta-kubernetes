@@ -421,6 +421,14 @@ func (h *Handler) CreateRegistrySecret(c *gin.Context) {
 	//
 	// Credentials stored before this are left alone: rewriting one could break an install
 	// that happens to work. The test endpoint reports the mismatch instead.
+	if req.Flavor == registry.FlavorECR {
+		// Checked before anything is written: a malformed ECR credential would otherwise
+		// be stored and fail only when the operator first tries to trade it for a login.
+		if err := registry.ValidateECRCredential(req.Registry, req.Username); err != nil {
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+			return
+		}
+	}
 	authsKey, _ := registry.NormalizeRegistry(req.Registry)
 
 	// The password goes into a Kubernetes Secret and the credential only references it.
@@ -540,15 +548,26 @@ func (h *Handler) ListRegistrySecrets(c *gin.Context) {
 
 		scope, project := h.secretScopeOf(c, spec)
 		dc, _, _ := unstructuredNestedMap(spec, "dockerConfig")
-		items = append(items, map[string]interface{}{
+		status, _, _ := unstructuredNestedMap(item.Object, "status")
+		entry := map[string]interface{}{
 			"id":        item.GetName(),
 			"name":      item.GetName(),
 			"registry":  getNestedString(dc, "registry"),
 			"username":  getNestedString(dc, "username"),
+			"flavor":    getNestedString(dc, "flavor"),
 			"scope":     scope,
 			"project":   project,
 			"createdAt": item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
-		})
+		}
+		// For credentials whose registry login is short-lived (ECR): when the current one
+		// expires, and whether the operator managed to obtain it.
+		if exp := getNestedString(status, "tokenExpiresAt"); exp != "" {
+			entry["tokenExpiresAt"] = exp
+		}
+		if synced, ok := status["synced"].(bool); ok {
+			entry["synced"] = synced
+		}
+		items = append(items, entry)
 	}
 
 	c.JSON(http.StatusOK, models.ListResponse{Items: items, Total: len(items)})

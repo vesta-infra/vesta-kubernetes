@@ -1069,7 +1069,11 @@ type DockerSecretConfig struct {
 	//
 	// Empty is detected from the host, which is a guess -- Harbor answers on any hostname
 	// -- so this overrides it.
-	// +kubebuilder:validation:Enum=generic-v2;harbor;dockerhub;ghcr;swr
+	//
+	// "ecr" also changes what the credential holds: the username is an IAM access key ID
+	// and the password its secret access key, which the operator exchanges for a
+	// short-lived ECR login and keeps refreshed.
+	// +kubebuilder:validation:Enum=generic-v2;harbor;dockerhub;ghcr;swr;ecr
 	Flavor string `json:"flavor,omitempty"`
 }
 
@@ -1097,6 +1101,11 @@ type VestaSecretStatus struct {
 	// InvalidKeys lists data keys the operator skipped because Kubernetes cannot store
 	// them. Entries are truncated — an over-long key is usually a pasted secret value.
 	InvalidKeys []string `json:"invalidKeys,omitempty"`
+
+	// TokenExpiresAt is when the registry login in the generated Secret expires, for
+	// credentials whose login is short-lived (Amazon ECR). The operator replaces it well
+	// before then.
+	TokenExpiresAt string `json:"tokenExpiresAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true

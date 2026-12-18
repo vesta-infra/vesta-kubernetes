@@ -633,6 +633,15 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
   )
 }
 
+// A private Amazon ECR registry host: <account>.dkr.ecr[-fips].<region>.amazonaws.com[.cn].
+// Mirrors registry.ECRRegion in the API.
+const ECR_HOST = /^\d{12}\.dkr\.ecr(-fips)?\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/i
+
+function isECRHost(registry: string): boolean {
+  const host = registry.trim().replace(/^https?:\/\//i, '').split('/')[0].replace(/:443$/, '')
+  return ECR_HOST.test(host)
+}
+
 function RegistrySecretsSection() {
   const queryClient = useQueryClient()
   const { data, isLoading } = useQuery({ queryKey: ['registrySecrets'], queryFn: () => api.listRegistrySecrets() })
@@ -649,7 +658,14 @@ function RegistrySecretsSection() {
   const [scopeProject, setScopeProject] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const isECR = flavor === 'ecr'
 
+  // An ECR host has no usable registry password, so the type that stores an access key is
+  // picked for it. Only while the type is still on "Detect": a choice made by hand stands.
+  const onRegistryChange = (value: string) => {
+    setRegistry(value)
+    if (flavor === '' && isECRHost(value)) setFlavor('ecr')
+  }
 
   // Derived rather than seeded into state: useUserRole resolves from the session, and a
   // useState initialiser that ran before it did would leave a non-admin on a scope the
@@ -669,6 +685,7 @@ function RegistrySecretsSection() {
       setShowCreate(false)
       setName('')
       setRegistry('https://index.docker.io/v1/')
+      setFlavor('')
       setUsername('')
       setPassword('')
     },
@@ -710,7 +727,7 @@ function RegistrySecretsSection() {
             </div>
             <div>
               <label className="label">Registry URL</label>
-              <input value={registry} onChange={(e) => setRegistry(e.target.value)} className="input-field font-mono text-xs" placeholder="https://index.docker.io/v1/" required />
+              <input value={registry} onChange={(e) => onRegistryChange(e.target.value)} className="input-field font-mono text-xs" placeholder="https://index.docker.io/v1/" required />
               <p className="text-[11px] text-text-tertiary mt-1">
                 Stored as the host your images are pulled from. A scheme, a :443 or a trailing
                 path are removed, so this matches what the cluster looks for.
@@ -727,11 +744,29 @@ function RegistrySecretsSection() {
                 <option value="dockerhub">Docker Hub</option>
                 <option value="ghcr">GitHub Container Registry</option>
                 <option value="swr">Huawei Cloud SWR</option>
+                <option value="ecr">Amazon ECR</option>
               </select>
               <p className="text-[11px] text-text-tertiary mt-1">
-                Only affects listing repositories. Set it if the guess from the hostname is wrong.
+                {isECR
+                  ? 'Stores an IAM access key. Vesta exchanges it for a registry login and renews the login every 6 hours.'
+                  : 'Only affects listing repositories. Set it if the guess from the hostname is wrong.'}
               </p>
             </div>
+            {isECR && (
+              <div className="text-[11px] text-text-tertiary leading-relaxed sm:pt-6">
+                <p>
+                  Registry URL: <span className="font-mono text-text-secondary">&lt;account-id&gt;.dkr.ecr.&lt;region&gt;.amazonaws.com</span>
+                </p>
+                <p className="mt-1">
+                  The key needs <span className="font-mono text-text-secondary">ecr:GetAuthorizationToken</span>,{' '}
+                  <span className="font-mono text-text-secondary">BatchGetImage</span>,{' '}
+                  <span className="font-mono text-text-secondary">GetDownloadUrlForLayer</span>,{' '}
+                  <span className="font-mono text-text-secondary">DescribeRepositories</span> and{' '}
+                  <span className="font-mono text-text-secondary">ListImages</span>, plus push permissions if Vesta builds push here.
+                  Use an IAM user's key (AKIA…), not temporary credentials.
+                </p>
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -775,12 +810,20 @@ function RegistrySecretsSection() {
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="label">Username</label>
-              <input value={username} onChange={(e) => setUsername(e.target.value)} className="input-field" placeholder="username" required />
+              <label className="label">{isECR ? 'Access key ID' : 'Username'}</label>
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                className={`input-field${isECR ? ' font-mono text-xs' : ''}`}
+                placeholder={isECR ? 'AKIA…' : 'username'}
+                autoComplete="off"
+                spellCheck={false}
+                required
+              />
             </div>
             <div>
-              <label className="label">Password / Token</label>
-              <RevealableInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="••••••••" required />
+              <label className="label">{isECR ? 'Secret access key' : 'Password / Token'}</label>
+              <RevealableInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="••••••••" autoComplete="off" required />
             </div>
           </div>
           <div className="flex gap-3 pt-1">
@@ -821,7 +864,14 @@ function RegistrySecretsSection() {
               <p className="text-sm font-medium text-text-primary">{s.name}</p>
               <div className="flex items-center gap-3 mt-0.5">
                 <span className="text-xs text-text-tertiary font-mono">{s.registry}</span>
-                <span className="text-[11px] text-text-tertiary">user: {s.username}</span>
+                {s.flavor === 'ecr' ? (
+                  <>
+                    <span className="text-[11px] text-text-tertiary">Amazon ECR · key {s.username}</span>
+                    <ECRLoginState synced={s.synced} expiresAt={s.tokenExpiresAt} />
+                  </>
+                ) : (
+                  <span className="text-[11px] text-text-tertiary">user: {s.username}</span>
+                )}
                 {/*
                   Shown on every row, including global ones. "Global" is the default and is
                   therefore the easy thing to end up with by accident -- a credential that is
@@ -847,6 +897,23 @@ function RegistrySecretsSection() {
         </div>
       ))}
     </div>
+  )
+}
+
+// ECRLoginState says whether the operator holds a current ECR login for a credential. The
+// access key itself never expires; the login traded for it does, every 12 hours.
+function ECRLoginState({ synced, expiresAt }: { synced?: boolean; expiresAt?: string }) {
+  if (synced === false) {
+    return <span className="text-[11px] text-status-failed">Couldn’t get a login from AWS. Use Test for the reason.</span>
+  }
+  if (!expiresAt) {
+    return <span className="text-[11px] text-text-tertiary">Waiting for the first login</span>
+  }
+  const when = new Date(expiresAt)
+  return (
+    <span className="text-[11px] text-text-tertiary" title={`Current login expires ${when.toLocaleString()}`}>
+      Login renews automatically
+    </span>
   )
 }
 

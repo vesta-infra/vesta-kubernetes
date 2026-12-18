@@ -25,6 +25,10 @@ const (
 	// enumerated only by its management API, which takes IAM (AK/SK) authentication rather
 	// than the region@AK login a registry credential holds.
 	FlavorSWR = "swr"
+	// FlavorECR is Amazon ECR. The credential holds an IAM access key rather than a
+	// registry password; see ecr.go. Never detected from the host: a credential on an ECR
+	// host without it is a pasted login token, and must keep being used as one.
+	FlavorECR = "ecr"
 )
 
 // ErrListingUnsupported means the registry cannot list its repositories to this kind of
@@ -94,9 +98,11 @@ func (c Credentials) flavor() string {
 // module here carries a registry dependency today, and the flavor adapters below fall
 // outside what such a library would cover anyway.
 type Client struct {
-	http  *http.Client
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	http   *http.Client
+	mu     sync.Mutex
+	cache  map[string]cacheEntry
+	logins map[string]ecrLogin
+	ecr    ecrAPI
 }
 
 type cacheEntry struct {
@@ -115,8 +121,10 @@ const (
 
 func NewClient() *Client {
 	return &Client{
-		http:  &http.Client{Timeout: requestTimeout},
-		cache: map[string]cacheEntry{},
+		http:   &http.Client{Timeout: requestTimeout},
+		cache:  map[string]cacheEntry{},
+		logins: map[string]ecrLogin{},
+		ecr:    awsECR{},
 	}
 }
 
@@ -142,6 +150,10 @@ func (c *Client) store(key string, value []string, ttl time.Duration) {
 // rejected these credentials" send you to different places, and a single "connection
 // failed" would not.
 func (c *Client) Ping(ctx context.Context, creds Credentials) error {
+	creds, err := c.registryLogin(ctx, creds)
+	if err != nil {
+		return err
+	}
 	_, base := NormalizeRegistry(creds.Registry)
 
 	resp, err := c.doAuthed(ctx, creds, base+"/v2/")
@@ -178,6 +190,8 @@ func (c *Client) ListRepositories(ctx context.Context, creds Credentials) ([]str
 	switch creds.flavor() {
 	case FlavorSWR:
 		return nil, ErrListingUnsupported
+	case FlavorECR:
+		repos, err = c.ecrRepositories(ctx, creds)
 	case FlavorDockerHub:
 		repos, err = c.dockerHubRepositories(ctx, creds)
 	case FlavorHarbor:
@@ -206,6 +220,10 @@ func (c *Client) ListTags(ctx context.Context, creds Credentials, repository str
 		return v, nil
 	}
 
+	creds, err := c.registryLogin(ctx, creds)
+	if err != nil {
+		return nil, err
+	}
 	_, base := NormalizeRegistry(creds.Registry)
 	var out struct {
 		Tags []string `json:"tags"`

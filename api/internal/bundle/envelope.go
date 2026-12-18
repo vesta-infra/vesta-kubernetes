@@ -64,4 +64,8 @@ type RegistrySecretEntry struct {
 	Registry string `json:"registry"`
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Flavor travels with the credential because for some flavors it changes what the
+	// password is: an "ecr" credential holds an AWS secret access key, and imported
+	// without its flavor it would be presented to the registry as a password and fail.
+	Flavor string `json:"flavor,omitempty"`
 }
