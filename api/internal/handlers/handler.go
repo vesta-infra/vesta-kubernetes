@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"os"
+	"sync/atomic"
 
 	"kubernetes.getvesta.sh/api/internal/db"
 	"kubernetes.getvesta.sh/api/internal/git"
@@ -17,6 +18,7 @@ type Handler struct {
 	K8s            *k8s.Client
 	DB             *db.DB
 	Notifier       *services.Notifier
+	InstanceEmail  *services.InstanceEmail
 	Builder        *services.Builder
 	GitHubNotifier *services.GitHubStatusNotifier
 	GitHubApp      *services.GitHubAppService
@@ -40,6 +42,11 @@ type Handler struct {
 
 	CertProvider *services.CertProviderService
 	Updater      *services.Updater
+
+	// Cluster is the optional cluster-wide identity. Only the cluster pages use it.
+	Cluster *k8s.ClusterAccess
+
+	databaseConfirmed atomic.Bool
 }
 
 func New(kc *k8s.Client, database *db.DB, notifier *services.Notifier) *Handler {
@@ -63,17 +70,21 @@ func New(kc *k8s.Client, database *db.DB, notifier *services.Notifier) *Handler 
 	// Upgrades Vesta itself; carries the running version so an upgrade record knows what
 	// it upgraded from, which the new process cannot work out after the fact.
 	updater := services.NewUpdater(kc.Clientset, database, version.Version)
+	network.db = database
+	instanceEmail := services.NewInstanceEmail(database, kc.Clientset)
+	notifier.SetInstanceEmail(instanceEmail)
 	h := &Handler{
-		K8s: kc, DB: database, Notifier: notifier, Builder: builder,
+		K8s: kc, DB: database, Notifier: notifier, InstanceEmail: instanceEmail, Builder: builder,
 		GitHubNotifier: ghNotifier, GitHubApp: ghApp, CertProvider: certProvider,
 		Updater: updater, GitProviders: providers, Registry: registry.NewClient(),
+		Cluster: k8s.NewClusterAccess(kc, ReleaseNamespace()),
 	}
 
 	// The builder reports build outcomes back to the git host, and needs the connection
 	// serving a repository to do it with the right credentials. Wired after the Handler
 	// exists because the lookup lives on it.
-	builder.SetConnectionResolver(func(ctx context.Context, ref git.RepoRef) (git.Connection, error) {
-		return h.connectionFor(ctx, ref, ""), nil
+	builder.SetConnectionResolver(func(ctx context.Context, ref git.RepoRef, connectionID string) (git.Connection, error) {
+		return h.connectionFor(ctx, ref, connectionID), nil
 	})
 
 	// The lookup is a closure rather than a client handle so the cache stays testable with

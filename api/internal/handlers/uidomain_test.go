@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -98,29 +97,5 @@ func TestDisablingTLSNullsTheBlockAndIssuer(t *testing.T) {
 	ann := p["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})
 	if v, ok := ann["cert-manager.io/cluster-issuer"]; !ok || v != nil {
 		t.Errorf("issuer annotation = %v, want an explicit nil", v)
-	}
-}
-
-// The change is reverted by the next helm upgrade unless the same values are given to
-// Helm, so the response has to hand them over rather than leave it implicit.
-func TestHelmFlagsCoverWhatWasChanged(t *testing.T) {
-	flags := strings.Join(helmFlagsFor(UIDomainSettings{
-		Host: "k8.credpal.xyz", TLS: true, ClusterIssuer: "letsencrypt-prod", IngressClassName: "traefik",
-	}), " ")
-	for _, want := range []string{
-		"ui.ingress.enabled=true", "ui.ingress.host=k8.credpal.xyz",
-		"ui.ingress.tls=true", "ui.ingress.clusterIssuer=letsencrypt-prod",
-		"ui.ingress.ingressClassName=traefik",
-	} {
-		if !strings.Contains(flags, want) {
-			t.Errorf("flags missing %q: %s", want, flags)
-		}
-	}
-}
-
-func TestHelmFlagsOmitIssuerWhenTLSOff(t *testing.T) {
-	flags := strings.Join(helmFlagsFor(UIDomainSettings{Host: "x.example.com", TLS: false, ClusterIssuer: "letsencrypt-prod"}), " ")
-	if strings.Contains(flags, "clusterIssuer") {
-		t.Errorf("issuer should not be offered with TLS off: %s", flags)
 	}
 }

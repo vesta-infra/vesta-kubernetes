@@ -41,7 +41,9 @@ var defaultPodSizes = []map[string]interface{}{
 }
 
 func (h *Handler) ListPodSizes(c *gin.Context) {
-	configs, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaConfigGVR, vestaSystemNS, "")
+	// Cluster-scoped: asking for it in a namespace finds nothing, and every custom size used
+	// to be hidden behind the defaults that way.
+	configs, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaConfigGVR, "", "")
 	if err != nil || len(configs.Items) == 0 {
 		c.JSON(http.StatusOK, models.ListResponse{Items: defaultPodSizes, Total: len(defaultPodSizes)})
 		return
@@ -215,6 +217,9 @@ func (h *Handler) CreateApp(c *gin.Context) {
 			},
 		},
 		"spec": spec,
+	}
+	if !req.Start {
+		createStopped(obj)
 	}
 
 	result, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, obj)
@@ -546,6 +551,7 @@ func (h *Handler) CloneApp(c *gin.Context) {
 		newSpec[k] = v
 	}
 	newSpec["project"] = project
+	withoutIngress(newSpec)
 
 	obj := map[string]interface{}{
 		"apiVersion": "kubernetes.getvesta.sh/v1alpha1",
@@ -559,6 +565,7 @@ func (h *Handler) CloneApp(c *gin.Context) {
 		},
 		"spec": newSpec,
 	}
+	createStopped(obj)
 
 	result, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, obj)
 	if err != nil {

@@ -4,15 +4,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/middleware"
 	"kubernetes.getvesta.sh/api/internal/models"
 	"kubernetes.getvesta.sh/api/internal/rbac"
 	"kubernetes.getvesta.sh/api/internal/registry"
 )
+
+const externalReadOnly = "these values come from a secret store; change them there"
 
 // restartDeployment patches a deployment to trigger a rolling restart after config changes.
 func (h *Handler) restartDeployment(c *gin.Context, namespace, deployName string) {
@@ -66,6 +71,10 @@ func (h *Handler) CreateAppEnvSecret(c *gin.Context) {
 	if existing != nil {
 		// Merge new keys into existing data
 		existingSpec, _, _ := unstructuredNestedMap(existing.Object, "spec")
+		if externalRef(existingSpec) != nil {
+			c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: externalReadOnly})
+			return
+		}
 		existingData, _, _ := unstructuredNestedMap(existingSpec, "data")
 		if existingData == nil {
 			existingData = make(map[string]interface{})
@@ -294,12 +303,17 @@ func (h *Handler) ListSecrets(c *gin.Context) {
 		return
 	}
 
-	items := make([]map[string]interface{}, len(list.Items))
-	for i, item := range list.Items {
+	access := h.newSecretAccess(c)
+	items := make([]map[string]interface{}, 0, len(list.Items))
+	for _, item := range list.Items {
+		// Left out rather than redacted: names and keys say enough about a project.
+		if !access.may(&item, rbac.ActionRead) {
+			continue
+		}
 		spec, _, _ := unstructuredNestedMap(item.Object, "spec")
 		labels := item.GetLabels()
-		keys := extractSecretKeys(spec)
-		items[i] = map[string]interface{}{
+		keys := secretKeyNames(&item)
+		items = append(items, map[string]interface{}{
 			"id":          item.GetName(),
 			"name":        item.GetName(),
 			"namespace":   item.GetNamespace(),
@@ -309,7 +323,7 @@ func (h *Handler) ListSecrets(c *gin.Context) {
 			"app":         labels["kubernetes.getvesta.sh/app"],
 			"environment": labels["kubernetes.getvesta.sh/environment"],
 			"createdAt":   item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
-		}
+		})
 	}
 
 	c.JSON(http.StatusOK, models.ListResponse{Items: items, Total: len(items)})
@@ -317,32 +331,11 @@ func (h *Handler) ListSecrets(c *gin.Context) {
 
 func (h *Handler) UpdateSecret(c *gin.Context) {
 	secretID := c.Param("secretId")
-
-	list, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaSecretGVR, "", "")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	existing, ok := h.addressedSecret(c, secretID)
+	if !ok {
 		return
 	}
-
-	var found bool
-	var namespace string
-	for _, item := range list.Items {
-		if item.GetName() == secretID {
-			namespace = item.GetNamespace()
-			found = true
-			break
-		}
-	}
-	if !found {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
-		return
-	}
-
-	existing, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, secretID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
-		return
-	}
+	namespace := existing.GetNamespace()
 
 	var patch map[string]interface{}
 	if err := c.ShouldBindJSON(&patch); err != nil {
@@ -351,6 +344,10 @@ func (h *Handler) UpdateSecret(c *gin.Context) {
 	}
 
 	spec, _, _ := unstructuredNestedMap(existing.Object, "spec")
+	if externalRef(spec) != nil {
+		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: externalReadOnly})
+		return
+	}
 	if data, ok := patch["data"].(map[string]interface{}); ok {
 		if err := validateSecretDataKeysAny(data); err != nil {
 			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
@@ -375,25 +372,20 @@ func (h *Handler) UpdateSecret(c *gin.Context) {
 }
 
 func (h *Handler) DeleteSecret(c *gin.Context) {
-	secretID := c.Param("secretId")
-
-	list, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaSecretGVR, "", "")
-	if err != nil {
+	secret, ok := h.addressedSecret(c, c.Param("secretId"))
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	if err := h.K8s.DeleteResource(ctx, k8s.VestaSecretGVR, secret.GetNamespace(), secret.GetName()); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return
 	}
-
-	for _, item := range list.Items {
-		if item.GetName() == secretID {
-			if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaSecretGVR, item.GetNamespace(), secretID); err != nil {
-				c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
-				return
-			}
-			c.Status(http.StatusNoContent)
-			return
-		}
+	if isRegistrySecret(secret) {
+		// And the stored password, or a deleted credential leaves a live secret behind.
+		h.deleteRegistryPassword(ctx, secret.GetName())
 	}
-	c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
+	c.Status(http.StatusNoContent)
 }
 
 func (h *Handler) CreateRegistrySecret(c *gin.Context) {
@@ -611,40 +603,33 @@ func extractSecretKeys(spec map[string]interface{}) []string {
 	return keys
 }
 
+// secretKeyNames lists a secret's keys. For values from a store, those are known only once
+// the operator has read them.
+func secretKeyNames(o *unstructured.Unstructured) []string {
+	spec, _, _ := unstructuredNestedMap(o.Object, "spec")
+	if externalRef(spec) == nil {
+		return extractSecretKeys(spec)
+	}
+	keys, _, _ := unstructured.NestedStringSlice(o.Object, "status", "keys")
+	if keys == nil {
+		keys = []string{}
+	}
+	return keys
+}
+
 // RevealSecretValues returns actual secret values.
 // Accessible by global admins and project owners.
 func (h *Handler) RevealSecretValues(c *gin.Context) {
 	secretID := c.Param("secretId")
-
-	list, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaSecretGVR, "", "")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	secret, ok := h.addressedSecret(c, secretID)
+	if !ok {
 		return
 	}
-
-	var namespace string
-	var found bool
-	for _, item := range list.Items {
-		if item.GetName() == secretID {
-			namespace = item.GetNamespace()
-			found = true
-			break
-		}
-	}
-	if !found {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
-		return
-	}
-
-	secret, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, secretID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
-		return
-	}
+	namespace := secret.GetNamespace()
 
 	spec, _, _ := unstructuredNestedMap(secret.Object, "spec")
 	labels := secret.GetLabels()
-	keys := extractSecretKeys(spec)
+	keys := secretKeyNames(secret)
 
 	// Admins always pass; project owners may also reveal secrets in their project
 	userRole, _ := c.Get("role")
@@ -658,13 +643,10 @@ func (h *Handler) RevealSecretValues(c *gin.Context) {
 		}
 	}
 
-	values := make(map[string]string)
-	if data, ok := spec["data"].(map[string]interface{}); ok {
-		for k, v := range data {
-			if s, ok := v.(string); ok {
-				values[k] = s
-			}
-		}
+	values, err := h.revealedValues(c.Request.Context(), secret)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		return
 	}
 
 	project := labels["kubernetes.getvesta.sh/project"]
@@ -700,13 +682,26 @@ func (h *Handler) UpdateSharedSecret(c *gin.Context) {
 	var req struct {
 		Data       map[string]string `json:"data"`
 		DeleteKeys []string          `json:"deleteKeys,omitempty"`
+		// External changes where a secret from a store is read.
+		External *externalSource `json:"external,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
 
-	if len(req.Data) == 0 && len(req.DeleteKeys) == 0 {
+	if req.External != nil && len(req.Data)+len(req.DeleteKeys) > 0 {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "give either values or a secret store, not both"})
+		return
+	}
+	var external map[string]interface{}
+	if req.External != nil {
+		var err error
+		if external, err = req.External.resolve(c.Request.Context(), h, projectID); err != nil {
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+			return
+		}
+	} else if len(req.Data) == 0 && len(req.DeleteKeys) == 0 {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "data or deleteKeys required"})
 		return
 	}
@@ -729,17 +724,29 @@ func (h *Handler) UpdateSharedSecret(c *gin.Context) {
 			continue
 		}
 		spec, _, _ := unstructuredNestedMap(item.Object, "spec")
-		existingData, _, _ := unstructuredNestedMap(spec, "data")
-		if existingData == nil {
-			existingData = make(map[string]interface{})
+		if (externalRef(spec) != nil) != (external != nil) {
+			message := externalReadOnly
+			if external != nil {
+				message = "Vesta holds the values of this secret. Create a new one from the secret store, and bind it in this one's place."
+			}
+			c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: message})
+			return
 		}
-		for k, v := range req.Data {
-			existingData[k] = v
+		if external != nil {
+			spec["externalSecret"] = external
+		} else {
+			existingData, _, _ := unstructuredNestedMap(spec, "data")
+			if existingData == nil {
+				existingData = make(map[string]interface{})
+			}
+			for k, v := range req.Data {
+				existingData[k] = v
+			}
+			for _, k := range req.DeleteKeys {
+				delete(existingData, k)
+			}
+			spec["data"] = existingData
 		}
-		for _, k := range req.DeleteKeys {
-			delete(existingData, k)
-		}
-		spec["data"] = existingData
 		item.Object["spec"] = spec
 		if _, err := h.K8s.UpdateResource(c.Request.Context(), k8s.VestaSecretGVR, item.GetNamespace(), &item); err == nil {
 			updated++
@@ -757,7 +764,7 @@ func (h *Handler) UpdateSharedSecret(c *gin.Context) {
 	}
 
 	h.auditLog(c, "update_shared_secret", "secret", name, name, projectID, "",
-		map[string]interface{}{"updatedKeys": keys, "deletedKeys": req.DeleteKeys})
+		map[string]interface{}{"updatedKeys": keys, "deletedKeys": req.DeleteKeys, "external": external})
 
 	c.JSON(http.StatusOK, gin.H{"name": name, "message": "shared secret updated", "updatedEnvironments": updated})
 }
@@ -774,25 +781,23 @@ func (h *Handler) RevealSharedSecret(c *gin.Context) {
 		return
 	}
 
-	// Find the first matching secret (all envs share the same data)
+	// Values Vesta holds are the same in every environment, so any copy will do. Values from
+	// a store can differ, so the caller may say which one.
+	environment := c.Query("environment")
 	for _, item := range list.Items {
-		if item.GetName() != name {
+		if item.GetName() != name || (environment != "" && item.GetNamespace() != projectID+"-"+environment) {
 			continue
 		}
-		spec, _, _ := unstructuredNestedMap(item.Object, "spec")
-		values := make(map[string]string)
-		if data, ok := spec["data"].(map[string]interface{}); ok {
-			for k, v := range data {
-				if s, ok := v.(string); ok {
-					values[k] = s
-				}
-			}
+		values, err := h.revealedValues(c.Request.Context(), &item)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+			return
 		}
 
 		h.auditLog(c, "reveal_secret", "secret", name, name, projectID, "",
 			map[string]interface{}{
 				"shared":    true,
-				"keys":      extractSecretKeys(spec),
+				"keys":      secretKeyNames(&item),
 				"namespace": item.GetNamespace(),
 			})
 
@@ -812,12 +817,27 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 
 	var req struct {
 		Name         string            `json:"name" binding:"required"`
-		Data         map[string]string `json:"data" binding:"required"`
+		Data         map[string]string `json:"data"`
 		Environments []string          `json:"environments,omitempty"`
+		// External takes the values from a secret store instead of from Data.
+		External *externalSource `json:"external,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
+	}
+
+	if (req.Data == nil) == (req.External == nil) {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "give either values or a secret store to read them from"})
+		return
+	}
+	var external map[string]interface{}
+	if req.External != nil {
+		var err error
+		if external, err = req.External.resolve(c.Request.Context(), h, projectID); err != nil {
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+			return
+		}
 	}
 
 	if err := validateSecretDataKeys(req.Data); err != nil {
@@ -825,26 +845,24 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 		return
 	}
 
-	// Resolve environments from the project if not specified
+	project, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaProjectGVR, vestaSystemNS, projectID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "project not found"})
+		return
+	}
+	projectSpec, _, _ := unstructuredNestedMap(project.Object, "spec")
+	known := specEnvironmentNames(projectSpec)
+	if len(known) == 0 {
+		known = []string{"default"}
+	}
 	environments := req.Environments
 	if len(environments) == 0 {
-		project, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaProjectGVR, vestaSystemNS, projectID)
-		if err != nil {
-			c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "project not found"})
+		environments = known
+	}
+	for _, env := range environments {
+		if !slices.Contains(known, env) {
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: fmt.Sprintf("project has no environment %q", env)})
 			return
-		}
-		spec, _, _ := unstructuredNestedMap(project.Object, "spec")
-		if envs, ok := spec["environments"].([]interface{}); ok {
-			for _, e := range envs {
-				if em, ok := e.(map[string]interface{}); ok {
-					if name, ok := em["name"].(string); ok {
-						environments = append(environments, name)
-					}
-				}
-			}
-		}
-		if len(environments) == 0 {
-			environments = []string{"default"}
 		}
 	}
 
@@ -853,9 +871,34 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 		data[k] = v
 	}
 
-	var lastErr error
+	// Checked before anything is written. Turning one kind into the other in place would
+	// either discard values Vesta holds or cut a secret off from its store.
+	for _, env := range environments {
+		existing, _ := h.K8s.GetResource(c.Request.Context(), k8s.VestaSecretGVR, fmt.Sprintf("%s-%s", projectID, env), req.Name)
+		if existing == nil {
+			continue
+		}
+		existingSpec, _, _ := unstructuredNestedMap(existing.Object, "spec")
+		if external != nil || externalRef(existingSpec) != nil {
+			c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: fmt.Sprintf("a secret called %q already exists in %s; use another name", req.Name, env)})
+			return
+		}
+	}
+
+	var failed []string
 	for _, env := range environments {
 		namespace := fmt.Sprintf("%s-%s", projectID, env)
+		// An environment may have no namespace until something is put in it.
+		if err := h.K8s.EnsureNamespace(c.Request.Context(), namespace); err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", env, err))
+			continue
+		}
+		secretSpec := map[string]interface{}{"type": "Opaque", "project": projectID}
+		if external != nil {
+			secretSpec["externalSecret"] = external
+		} else {
+			secretSpec["data"] = data
+		}
 		obj := map[string]interface{}{
 			"apiVersion": "kubernetes.getvesta.sh/v1alpha1",
 			"kind":       "VestaSecret",
@@ -867,26 +910,27 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 					"kubernetes.getvesta.sh/shared":  "true",
 				},
 			},
-			"spec": map[string]interface{}{
-				"type":    "Opaque",
-				"project": projectID,
-				"data":    data,
-			},
+			"spec": secretSpec,
 		}
 
-		existing, _ := h.K8s.GetResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, req.Name)
+		existing, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, req.Name)
 		if existing != nil {
 			existingSpec, _, _ := unstructuredNestedMap(existing.Object, "spec")
 			existingSpec["data"] = data
 			existing.Object["spec"] = existingSpec
-			_, lastErr = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, existing)
+			_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, existing)
 		} else {
-			_, lastErr = h.K8s.CreateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, obj)
+			_, err = h.K8s.CreateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, obj)
+		}
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", env, err))
 		}
 	}
 
-	if lastErr != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: lastErr.Error()})
+	if len(failed) > 0 {
+		// Every failure, not the last result: one environment succeeding after another
+		// failed used to look like success.
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "not created in " + strings.Join(failed, "; ")})
 		return
 	}
 
@@ -901,10 +945,11 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 		"keys":         keys,
 		"environments": environments,
 		"shared":       true,
+		"external":     external,
 	})
 
 	h.auditLog(c, "create_shared_secret", "secret", req.Name, req.Name, projectID, "",
-		map[string]interface{}{"keys": keys, "environments": environments})
+		map[string]interface{}{"keys": keys, "environments": environments, "external": external})
 }
 
 func (h *Handler) ListSharedSecrets(c *gin.Context) {
@@ -923,6 +968,9 @@ func (h *Handler) ListSharedSecrets(c *gin.Context) {
 		Keys         []string `json:"keys"`
 		Environments []string `json:"environments"`
 		CreatedAt    string   `json:"createdAt"`
+		// External and Sync are set for values read from a secret store.
+		External map[string]interface{} `json:"external,omitempty"`
+		Sync     []gin.H                `json:"sync,omitempty"`
 	}
 	grouped := map[string]*sharedEntry{}
 	for _, item := range list.Items {
@@ -942,8 +990,18 @@ func (h *Handler) ListSharedSecrets(c *gin.Context) {
 		if _, ok := grouped[name]; !ok {
 			grouped[name] = &sharedEntry{
 				Name:      name,
-				Keys:      extractSecretKeys(spec),
+				Keys:      secretKeyNames(&item),
 				CreatedAt: item.GetCreationTimestamp().Format("2006-01-02T15:04:05Z"),
+				External:  externalRef(spec),
+			}
+		}
+		if externalRef(spec) != nil {
+			grouped[name].Sync = append(grouped[name].Sync, externalSync(&item, env))
+			// One environment may have been read while another could not be.
+			for _, k := range secretKeyNames(&item) {
+				if !slices.Contains(grouped[name].Keys, k) {
+					grouped[name].Keys = append(grouped[name].Keys, k)
+				}
 			}
 		}
 		if env != "" {
@@ -952,8 +1010,8 @@ func (h *Handler) ListSharedSecrets(c *gin.Context) {
 	}
 
 	items := make([]sharedEntry, 0, len(grouped))
-	for _, v := range grouped {
-		items = append(items, *v)
+	for _, name := range sortedKeys(grouped) {
+		items = append(items, *grouped[name])
 	}
 
 	c.JSON(http.StatusOK, models.ListResponse{Items: items, Total: len(items)})

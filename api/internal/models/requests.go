@@ -99,6 +99,9 @@ type CreateAppRequest struct {
 	Cronjobs     []map[string]interface{} `json:"cronjobs,omitempty"`
 	Addons       []map[string]interface{} `json:"addons,omitempty"`
 	CustomConfig map[string]interface{}   `json:"customConfig,omitempty"`
+	// Start runs the app straight away. Without it a new app is created stopped, so its
+	// secrets, addons and volumes can be set up first.
+	Start bool `json:"start,omitempty"`
 }
 
 // Deploy
@@ -123,7 +126,10 @@ type RollbackRequest struct {
 }
 
 type ScaleRequest struct {
-	Replicas int `json:"replicas" binding:"required,min=0"`
+	// A pointer, because "required" on a plain number rejects zero.
+	Replicas *int32 `json:"replicas" binding:"required,min=0"`
+	// Environment may be left out only when the app has a single one.
+	Environment string `json:"environment"`
 }
 
 // Secrets

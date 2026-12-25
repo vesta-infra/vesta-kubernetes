@@ -22,6 +22,7 @@ import (
 type GitHubProvider struct {
 	app    *GitHubAppService
 	status *GitHubStatusNotifier
+	api    string
 }
 
 // Checked at compile time so a change to the interface fails here rather than at the call
@@ -29,7 +30,7 @@ type GitHubProvider struct {
 var _ git.Provider = (*GitHubProvider)(nil)
 
 func NewGitHubProvider(app *GitHubAppService, status *GitHubStatusNotifier) *GitHubProvider {
-	return &GitHubProvider{app: app, status: status}
+	return &GitHubProvider{app: app, status: status, api: "https://api.github.com"}
 }
 
 func (p *GitHubProvider) Kind() string { return git.ProviderGitHub }
@@ -103,6 +104,10 @@ func (p *GitHubProvider) CredentialFor(ctx context.Context, conn git.Connection,
 	if p.app == nil {
 		return git.Credential{}, fmt.Errorf("no GitHub App configured")
 	}
+	if usesToken(conn) {
+		token, err := p.token(ctx, conn)
+		return githubCredential(token), err
+	}
 	// Via the connection's own App. Minting with the wrong one produces a token that is
 	// valid but has no access to this repository, and GitHub answers 404 -- which reads as
 	// "no such repository" rather than "wrong credential" and sends you looking in the
@@ -125,6 +130,9 @@ func githubCredential(token string) git.Credential {
 }
 
 func (p *GitHubProvider) ListRepos(ctx context.Context, conn git.Connection) ([]git.Repo, error) {
+	if usesToken(conn) {
+		return p.listTokenRepos(ctx, conn)
+	}
 	if p.app == nil || !p.app.IsConfigured() {
 		return nil, fmt.Errorf("no GitHub App configured")
 	}
@@ -145,6 +153,9 @@ func (p *GitHubProvider) ListRepos(ctx context.Context, conn git.Connection) ([]
 }
 
 func (p *GitHubProvider) ListBranches(ctx context.Context, conn git.Connection, repo git.RepoRef) ([]string, error) {
+	if usesToken(conn) {
+		return p.listTokenBranches(ctx, conn, repo)
+	}
 	if p.app == nil || !p.app.IsConfigured() {
 		return nil, fmt.Errorf("no GitHub App configured")
 	}
@@ -194,6 +205,9 @@ func githubState(s git.BuildState) string {
 // The same two URL shapes were already being assembled in the settings page; they belong
 // here so the app form and the settings page cannot drift apart.
 func (p *GitHubProvider) InstallURL(conn git.Connection) string {
+	if usesToken(conn) {
+		return "https://github.com/settings/personal-access-tokens"
+	}
 	slug := conn.Metadata["appSlug"]
 	if slug == "" {
 		return ""

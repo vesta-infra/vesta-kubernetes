@@ -22,26 +22,25 @@ import (
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
-// configureTrustedProxies restricts which hops gin will believe X-Forwarded-For from.
-// gin trusts every proxy by default, which makes c.ClientIP() - and so every audit log
-// entry and any IP-keyed throttle - attacker-controlled. VESTA_TRUSTED_PROXIES takes a
-// comma-separated list of CIDRs or IPs (typically the ingress controller's range).
-// Unset means trust nothing, so c.ClientIP() reports the direct peer: less useful behind
-// an ingress, but never forgeable.
-func configureTrustedProxies(r *gin.Engine) error {
-	raw := strings.TrimSpace(os.Getenv("VESTA_TRUSTED_PROXIES"))
-	if raw == "" {
-		log.Println("VESTA_TRUSTED_PROXIES is unset: trusting no proxies, client IPs will be the direct peer address")
-		return r.SetTrustedProxies(nil)
-	}
+// newRouter is gin.Default with one addition: tokens are moved out of the URL first, so
+// that neither the request log nor a panic report can contain them.
+func newRouter() *gin.Engine {
+	r := gin.New()
+	r.Use(middleware.TokenToHeader(), gin.Logger(), gin.Recovery())
+	return r
+}
 
-	var proxies []string
-	for _, p := range strings.Split(raw, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			proxies = append(proxies, p)
-		}
+// configureTrustedProxies restricts which hops X-Forwarded-For is believed from.
+// gin trusts every proxy by default, which makes c.ClientIP() - and so every audit log
+// entry and any IP-keyed throttle - attacker-controlled. The trusted ones come from
+// Settings, or else from VESTA_TRUSTED_PROXIES; with neither, c.ClientIP() reports the
+// direct peer: less useful behind an ingress, but never forgeable.
+func configureTrustedProxies(r *gin.Engine) error {
+	if err := handlers.CheckNetworkEnv(); err != nil {
+		return err
 	}
-	return r.SetTrustedProxies(proxies)
+	r.Use(handlers.ClientAddress())
+	return r.SetTrustedProxies(nil)
 }
 
 // registerMFARoutes wires the two-factor endpoints.
@@ -99,6 +98,23 @@ func registerSystemRoutes(auth *gin.RouterGroup, h *handlers.Handler) {
 	auth.POST("/system/update", middleware.RequireRole("admin"), h.TriggerUpdate)
 }
 
+// registerClusterRoutes wires cluster access: every resource in the cluster, off unless the
+// chart enables it. ClusterAdmin re-reads the caller's role from the database, because the
+// one in the session token outlives a demotion.
+func registerClusterRoutes(auth *gin.RouterGroup, h *handlers.Handler) {
+	admin := middleware.RequireRole("admin")
+	auth.GET("/cluster/access", admin, h.GetClusterAccess)
+	auth.POST("/cluster/unlock", admin, h.ClusterAdmin, h.UnlockCluster)
+	auth.GET("/cluster/resources", admin, h.ClusterAdmin, h.ListClusterResources)
+	auth.GET("/cluster/objects", admin, h.ClusterAdmin, h.ListClusterObjects)
+	auth.GET("/cluster/object", admin, h.ClusterAdmin, h.GetClusterObject)
+	auth.PUT("/cluster/object", admin, h.ClusterAdmin, h.UpdateClusterObject)
+	auth.DELETE("/cluster/object", admin, h.ClusterAdmin, h.DeleteClusterObject)
+	auth.GET("/cluster/logs", admin, h.ClusterAdmin, h.GetClusterPodLogs)
+	auth.POST("/cluster/terminal", admin, h.ClusterAdmin, h.CreateClusterTerminal)
+	auth.GET("/cluster/terminal/ws", admin, h.ClusterAdmin, h.ClusterTerminalWS)
+}
+
 // verifyPartialAuthRoutes asserts that every route a half-authenticated token is allowed
 // to reach actually exists on the router.
 //
@@ -153,7 +169,7 @@ func main() {
 		port = "8090"
 	}
 
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := handlers.DatabaseURL()
 	if databaseURL == "" {
 		log.Fatal("DATABASE_URL environment variable is required")
 	}
@@ -181,12 +197,15 @@ func main() {
 	// history keeps working: webhooks registered before this release carry no connection
 	// in their URL and resolve to this row.
 	handlers.AdoptLegacyGitHubApp(context.Background(), database, h.GitHubApp)
+	go h.LogNewlyDeployingEnvironments(context.Background())
 
-	r := gin.Default()
+	r := newRouter()
 
 	if err := configureTrustedProxies(r); err != nil {
 		log.Fatalf("Failed to configure trusted proxies: %v", err)
 	}
+
+	r.Use(h.RefuseWhileMovingDatabase())
 
 	// Liveness: is the process up. Deliberately trivial -- a liveness probe that checks
 	// dependencies restarts the pod when the database hiccups, which helps nobody.
@@ -212,6 +231,7 @@ func main() {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not ready", "reason": "kubernetes API unreachable"})
 			return
 		}
+		h.ConfirmDatabase(ctx)
 		c.JSON(http.StatusOK, gin.H{"status": "ready"})
 	})
 
@@ -389,12 +409,23 @@ func main() {
 		auth.PUT("/projects/:projectId/shared-secrets/:name", canSecrets, dv, h.UpdateSharedSecret)
 		auth.GET("/projects/:projectId/shared-secrets/:name/reveal", canSecrets, middleware.RequireProjectRole(database, "owner"), h.RevealSharedSecret)
 		auth.DELETE("/projects/:projectId/shared-secrets/:name", canSecrets, dv, h.DeleteSharedSecret)
+		auth.POST("/projects/:projectId/shared-secrets/:name/sync", canSecrets, dv, h.SyncSharedSecret)
+
+		// Secret stores: Vault or OpenBao servers shared secrets can read from. Managed by
+		// admins; a project sees only the names of those it may use.
+		auth.GET("/projects/:projectId/secret-stores", canSecrets, h.ListProjectSecretStores)
+		auth.GET("/settings/secret-stores", middleware.RequireRole("admin"), h.ListSecretStores)
+		auth.POST("/settings/secret-stores", middleware.RequireRole("admin"), h.CreateSecretStore)
+		auth.PUT("/settings/secret-stores/:name", middleware.RequireRole("admin"), h.UpdateSecretStore)
+		auth.DELETE("/settings/secret-stores/:name", middleware.RequireRole("admin"), h.DeleteSecretStore)
+		auth.POST("/settings/secret-stores/:name/check", middleware.RequireRole("admin"), h.CheckSecretStore)
 		auth.POST("/apps/:appId/shared-secrets", canSecrets, dv, h.BindSharedSecret)
 		auth.GET("/apps/:appId/shared-secrets", canSecrets, h.ListAppSharedSecrets)
 		auth.DELETE("/apps/:appId/shared-secrets/:name", canSecrets, dv, h.UnbindSharedSecret)
 
 		registerMFARoutes(auth, h)
 		registerSystemRoutes(auth, h)
+		registerClusterRoutes(auth, h)
 
 		// Project transfer between Vesta instances. Export is gated like a secret
 		// reveal because the bundle contains every secret in the project; import is
@@ -402,6 +433,13 @@ func main() {
 		auth.GET("/instance/identity", h.GetInstanceIdentity)
 		auth.POST("/projects/import", middleware.RequireRole("admin"), h.ImportProject)
 		auth.POST("/projects/:projectId/export", canSecrets, dv, h.ExportProject)
+
+		// The whole installation as one passphrase-encrypted file. Under /settings/, so an
+		// API key needs the admin scope.
+		auth.GET("/settings/backup", middleware.RequireRole("admin"), h.GetBackupStatus)
+		auth.POST("/settings/backup", middleware.RequireRole("admin"), h.CreateBackup)
+		auth.POST("/settings/backup/restore", middleware.RequireRole("admin"), h.RestoreBackup)
+		auth.POST("/settings/backup/start-apps", middleware.RequireRole("admin"), h.StartRestoredApps)
 
 		// Project Members (owner management)
 		auth.GET("/projects/:projectId/members", canRead, h.ListProjectMembers)
@@ -417,6 +455,7 @@ func main() {
 
 		// Logs and monitoring
 		auth.GET("/apps/:appId/diagnostics", canRead, middleware.RequireScope("read"), h.GetAppDiagnostics)
+		auth.GET("/apps/:appId/certificates", canRead, middleware.RequireScope("read"), h.GetAppCertificates)
 		auth.GET("/apps/:appId/logs", canRead, h.StreamLogs)
 		auth.GET("/apps/:appId/logs/ws", canRead, h.StreamLogsWS)
 		auth.GET("/apps/:appId/exec", canSecrets, dv, h.ExecWS)
@@ -459,9 +498,24 @@ func main() {
 		// who is already authenticated and can read the app's pods.
 		auth.GET("/settings/security", h.GetSecurityPosture)
 		auth.PUT("/settings/security", middleware.RequireRole("admin"), h.SetSecurityPosture)
+		// What the chart's values set at install time, changeable afterwards.
+		auth.GET("/settings/database", middleware.RequireRole("admin"), h.GetDatabase)
+		auth.POST("/settings/database/check", middleware.RequireRole("admin"), h.CheckDatabase)
+		auth.POST("/settings/database", middleware.RequireRole("admin"), h.MoveDatabase)
+		auth.GET("/settings/platform", middleware.RequireRole("admin"), h.GetPlatformSettings)
+		auth.PUT("/settings/platform", middleware.RequireRole("admin"), h.SetPlatformSettings)
+		auth.GET("/settings/network", middleware.RequireRole("admin"), h.GetNetworkSettings)
+		auth.PUT("/settings/network", middleware.RequireRole("admin"), h.SetNetworkSettings)
+
 		// The rate card cost pages price against.
 		auth.GET("/settings/cost", middleware.RequireRole("admin"), h.GetCostSettings)
 		auth.PUT("/settings/cost", middleware.RequireRole("admin"), h.SetCostSettings)
+
+		// Mail Vesta sends itself: password resets and invites.
+		auth.GET("/settings/notifications/email", middleware.RequireRole("admin"), h.GetInstanceEmail)
+		auth.PUT("/settings/notifications/email", middleware.RequireRole("admin"), h.SetInstanceEmail)
+		auth.DELETE("/settings/notifications/email", middleware.RequireRole("admin"), h.DeleteInstanceEmail)
+		auth.POST("/settings/notifications/email/test", middleware.RequireRole("admin"), h.TestInstanceEmail)
 
 		auth.GET("/projects/:projectId/environments/:env/quota", canRead, h.GetEnvironmentQuota)
 		auth.PUT("/projects/:projectId/environments/:env/quota", canAdmin, h.SetEnvironmentQuota)
@@ -469,6 +523,13 @@ func main() {
 		auth.GET("/projects/:projectId/costs", canRead, h.GetProjectCosts)
 		auth.GET("/apps/:appId/costs", canRead, h.GetAppCosts)
 
+		auth.GET("/projects/:projectId/config-sources", canRead, h.ListConfigSources)
+		auth.POST("/projects/:projectId/config-sources", canWrite, dv, h.CreateConfigSource)
+		auth.PUT("/projects/:projectId/config-sources/:sourceId", canWrite, dv, h.UpdateConfigSource)
+		auth.DELETE("/projects/:projectId/config-sources/:sourceId", canWrite, dv, h.DeleteConfigSource)
+		auth.POST("/projects/:projectId/config-sources/:sourceId/check", canWrite, dv, h.CheckConfigSource)
+		auth.POST("/projects/:projectId/config-sources/:sourceId/sync", canWrite, dv, h.SyncConfigSource)
+		auth.GET("/projects/:projectId/config-export", canRead, h.ExportConfig)
 		auth.GET("/projects/:projectId/addons", canRead, h.ListAddons)
 		auth.POST("/projects/:projectId/addons", canWrite, h.CreateAddon)
 		auth.DELETE("/projects/:projectId/addons/:name", canWrite, h.DeleteAddon)
@@ -516,6 +577,7 @@ func main() {
 		auth.POST("/settings/ssl-providers", middleware.RequireRole("admin"), h.CreateSSLProvider)
 		auth.PUT("/settings/ssl-providers/default", middleware.RequireRole("admin"), h.SetDefaultSSLProvider)
 		auth.GET("/settings/ssl-providers/status", middleware.RequireRole("admin"), h.GetCertManagerStatus)
+		auth.POST("/settings/ssl-providers/cert-manager", middleware.RequireRole("admin"), h.InstallCertManager)
 		auth.POST("/settings/ssl-providers/cpanel-webhook", middleware.RequireRole("admin"), h.InstallCPanelWebhook)
 		auth.PUT("/settings/ssl-providers/:name", middleware.RequireRole("admin"), h.UpdateSSLProvider)
 		auth.DELETE("/settings/ssl-providers/:name", middleware.RequireRole("admin"), h.DeleteSSLProvider)
@@ -563,10 +625,35 @@ func main() {
 	h.Sleep = sweeper
 	go sweeper.Start(ctx)
 
+	// Announces failed deploys and unhealthy apps, and evaluates alert rules.
+	go services.NewAppMonitor(database, kc, notifier, sweeper).Start(ctx)
+	// Announces certificates that are running out or cannot be issued.
+	go services.NewCertificateMonitor(database, notifier, h.ListCertificates).Start(ctx)
+
+	// Keeps apps described in git up to date with it.
+	go h.WatchConfigSources(ctx)
+
 	// Records what workloads reserve, so cost can be reported without a billing API. Works
 	// with no Prometheus: a Deployment's replica count and its containers' requests answer
 	// "what is this reserving" completely, which is the whole basis of the figure.
 	go services.NewCostSampler(database, kc).Start(ctx)
+
+	// Upgrading restarts this process, and only it deploys a finished build.
+	go h.Builder.ResumeBuilds(context.Background())
+
+	// The webhook log records deliveries from anyone, including the rejected ones.
+	go func() {
+		for {
+			if err := database.PruneWebhookDeliveries(ctx, 30*24*time.Hour, 5000); err != nil && ctx.Err() == nil {
+				log.Printf("[webhook] could not trim the delivery log: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Minute):
+			}
+		}
+	}()
 
 	// An upgrade replaces this pod, so the process that started one is rarely the process
 	// that sees it finish. Close out whatever the previous process left behind, or a

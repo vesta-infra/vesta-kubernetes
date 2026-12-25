@@ -261,6 +261,35 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeployResponse"
 
+  /apps/{appId}/certificates:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      tags: [Apps]
+      summary: TLS certificate status per environment
+      operationId: getAppCertificates
+      responses:
+        "200":
+          description: One entry per certificate. Environments without TLS are left out.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        environment: { type: string }
+                        hosts: { type: array, items: { type: string } }
+                        state: { type: string, enum: [issued, expiring, pending, failed, expired, unmanaged] }
+                        message: { type: string, description: Why it is in this state. Absent when all is well. }
+                        issuer: { type: string }
+                        issuedAt: { type: string, format: date-time }
+                        expiresAt: { type: string, format: date-time }
+                        renewsAt: { type: string, format: date-time }
+
   /apps/{appId}/deployments:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -312,12 +341,19 @@ paths:
               type: object
               required: [replicas]
               properties:
+                environment:
+                  type: string
+                  description: May be left out only when the app has one environment.
                 replicas:
                   type: integer
                   minimum: 0
       responses:
         "200":
           description: Scaling applied
+        "400":
+          description: No such environment, or none named for an app with several
+        "409":
+          description: The environment is autoscaled
 
   # ── Secrets ────────────────────────────────────────────────────────────
   /secrets:
@@ -371,6 +407,11 @@ paths:
         required: true
         schema:
           type: string
+      - name: namespace
+        in: query
+        description: Needed when a secret of this name exists in more than one environment.
+        schema:
+          type: string
     put:
       tags: [Secrets]
       summary: Update secret values
@@ -388,6 +429,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SecretMeta"
+        "404":
+          description: No such secret, or none the caller may change
+        "409":
+          description: Several secrets have this name; send namespace
     delete:
       tags: [Secrets]
       summary: Delete secret
@@ -395,6 +440,10 @@ paths:
       responses:
         "204":
           description: Secret deleted
+        "404":
+          description: No such secret, or none the caller may change
+        "409":
+          description: Several secrets have this name; send namespace
 
   /secrets/registry:
     post:
@@ -552,6 +601,12 @@ paths:
                 overrides:
                   type: object
                   description: Override template defaults
+                domain:
+                  type: string
+                  description: Hostname to serve on. Required by the registry template, ignored by others.
+                clusterIssuer:
+                  type: string
+                  description: Certificate issuer for the registry template; the instance default when empty.
       responses:
         "201":
           description: App created from template
@@ -824,6 +879,10 @@ components:
       properties:
         name:
           type: string
+        start:
+          type: boolean
+          default: false
+          description: Run the app straight away. By default a new app is created stopped, to be started once its secrets, volumes and addons are in place.
         stage:
           type: string
         git:

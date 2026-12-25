@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,43 @@ import (
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
+const (
+	// maxWebhookBody is GitHub's own ceiling on a payload.
+	maxWebhookBody = 25 << 20
+	// maxLoggedPayload bounds what each log entry keeps. Anyone can post here, and rejected
+	// deliveries are recorded too.
+	maxLoggedPayload = 64 << 10
+)
+
+// loggedPayload is the payload as the delivery log keeps it.
+func loggedPayload(body []byte, payload map[string]interface{}) map[string]interface{} {
+	if len(body) <= maxLoggedPayload {
+		return payload
+	}
+	return map[string]interface{}{"omitted": fmt.Sprintf("payload of %d bytes is too large to keep", len(body))}
+}
+
+// updateDelivery records how a delivery ended.
+func (h *Handler) updateDelivery(ctx context.Context, id, status, result string, apps []string, durationMs int) {
+	if id == "" {
+		return // it was never recorded, which has been logged already
+	}
+	if err := h.DB.UpdateWebhookDelivery(ctx, id, status, result, apps, durationMs); err != nil {
+		log.Printf("[webhook] could not update delivery %s: %v", id, err)
+	}
+}
+
 func (h *Handler) ReceiveWebhook(c *gin.Context) {
 	provider := c.Param("provider")
 	startTime := time.Now()
 
-	body, err := io.ReadAll(c.Request.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxWebhookBody))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, models.ErrorResponse{Code: 413, Message: "payload too large"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "cannot read body"})
 		return
 	}
@@ -47,7 +79,7 @@ func (h *Handler) ReceiveWebhook(c *gin.Context) {
 	// Record webhook delivery
 	delivery := db.WebhookDelivery{
 		Provider:  provider,
-		Payload:   payload,
+		Payload:   loggedPayload(body, payload),
 		Status:    "received",
 		IPAddress: c.ClientIP(),
 	}
@@ -72,11 +104,15 @@ func (h *Handler) ReceiveWebhook(c *gin.Context) {
 		}
 	}
 
-	deliveryID, _ := h.DB.InsertWebhookDelivery(c.Request.Context(), delivery)
+	deliveryID, err := h.DB.InsertWebhookDelivery(c.Request.Context(), delivery)
+	if err != nil {
+		// The delivery still goes ahead; only its log entry is lost.
+		log.Printf("[webhook] could not record a %s delivery: %v", provider, err)
+	}
 
 	if connErr != nil {
 		durationMs := int(time.Since(startTime).Milliseconds())
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "failed", connErr.Error(), nil, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "failed", connErr.Error(), nil, durationMs)
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: connErr.Error()})
 		return
 	}
@@ -84,7 +120,7 @@ func (h *Handler) ReceiveWebhook(c *gin.Context) {
 	impl, ok := h.GitProviders.Get(provider)
 	if !ok {
 		durationMs := int(time.Since(startTime).Milliseconds())
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "ignored", "unknown provider", nil, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "ignored", "unknown provider", nil, durationMs)
 		c.JSON(http.StatusOK, gin.H{"provider": provider, "status": "received"})
 		return
 	}
@@ -101,11 +137,11 @@ func (h *Handler) ReceiveWebhook(c *gin.Context) {
 		durationMs := int(time.Since(startTime).Milliseconds())
 		if errors.Is(err, git.ErrNotAPush) {
 			// A pull request, a tag, a ping. Valid, just not ours.
-			h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "ignored", "not a push event", nil, durationMs)
+			h.updateDelivery(c.Request.Context(), deliveryID, "ignored", "not a push event", nil, durationMs)
 			c.JSON(http.StatusOK, gin.H{"provider": provider, "status": "ignored"})
 			return
 		}
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "failed", err.Error(), nil, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "failed", err.Error(), nil, durationMs)
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
@@ -123,7 +159,7 @@ func (h *Handler) authenticateDelivery(c *gin.Context, impl git.Provider, conn g
 
 	reject := func(reason string) bool {
 		durationMs := int(time.Since(startTime).Milliseconds())
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "failed", reason, nil, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "failed", reason, nil, durationMs)
 		c.JSON(http.StatusForbidden, models.ErrorResponse{Code: 403, Message: reason})
 		return false
 	}
@@ -141,7 +177,7 @@ func (h *Handler) authenticateDelivery(c *gin.Context, impl git.Provider, conn g
 		// Recorded rather than merely allowed, so Settings can show how much of this is
 		// still happening before an admin closes the door.
 		durationMs := int(time.Since(startTime).Milliseconds())
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "unsigned", reason, nil, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "unsigned", reason, nil, durationMs)
 	}
 	return true
 }
@@ -158,26 +194,21 @@ func (h *Handler) dispatchPush(c *gin.Context, ev *git.PushEvent, conn git.Conne
 	ref := ev.Ref
 
 	{
-		envs, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, "")
+		envs, err := h.pushEnvironments(c.Request.Context())
 		if err != nil {
 			durationMs := int(time.Since(startTime).Milliseconds())
-			h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "failed", err.Error(), nil, durationMs)
+			h.updateDelivery(c.Request.Context(), deliveryID, "failed", err.Error(), nil, durationMs)
 			c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 			return
 		}
 
 		appsTriggered := []string{}
 		buildsTriggered := []string{}
-		for _, e := range envs.Items {
-			eSpec, _, _ := unstructuredNestedMap(e.Object, "spec")
-			branch, _ := eSpec["branch"].(string)
-			autoDeploy, _ := eSpec["autoDeploy"].(bool)
-			project, _ := eSpec["project"].(string)
-			envLabel := e.GetLabels()["kubernetes.getvesta.sh/environment"]
-
-			if !autoDeploy || fmt.Sprintf("refs/heads/%s", branch) != ref {
+		for _, e := range envs {
+			if !e.deploysOn(ref) {
 				continue
 			}
+			project, envLabel, branch := e.Project, e.Name, e.Branch
 
 			namespace := fmt.Sprintf("%s-%s", project, envLabel)
 			apps, _ := h.K8s.ListResources(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS,
@@ -217,6 +248,10 @@ func (h *Handler) dispatchPush(c *gin.Context, ev *git.PushEvent, conn git.Conne
 						continue
 					}
 					if !appRef.Equal(pushRef) {
+						continue
+					}
+					if !appInEnvironment(app.Object, envLabel) {
+						// It could be built but never deployed there.
 						continue
 					}
 
@@ -274,7 +309,8 @@ func (h *Handler) dispatchPush(c *gin.Context, ev *git.PushEvent, conn git.Conne
 							Dockerfile:     dockerfile,
 							ImageDest:      imageDest,
 							RegistrySecret: registrySecret,
-							TriggeredBy:    "webhook:github",
+							ConnectionID:   appConnectionID,
+							TriggeredBy:    "webhook:" + appRef.Provider,
 						}
 
 						buildID, err := h.Builder.TriggerBuild(c.Request.Context(), buildReq)
@@ -326,15 +362,19 @@ func (h *Handler) dispatchPush(c *gin.Context, ev *git.PushEvent, conn git.Conne
 			}
 		}
 
+		configSyncs := h.syncPushedConfig(c.Request.Context(), ev)
+
 		status := "no matching project"
 		if len(buildsTriggered) > 0 {
 			status = fmt.Sprintf("builds triggered: %d", len(buildsTriggered))
 		} else if len(appsTriggered) > 0 {
 			status = "deploy triggered"
+		} else if configSyncs > 0 {
+			status = "checking app config in git"
 		}
 
 		durationMs := int(time.Since(startTime).Milliseconds())
-		h.DB.UpdateWebhookDelivery(c.Request.Context(), deliveryID, "processed", status, appsTriggered, durationMs)
+		h.updateDelivery(c.Request.Context(), deliveryID, "processed", status, appsTriggered, durationMs)
 
 		c.JSON(http.StatusOK, gin.H{
 			"status":          status,

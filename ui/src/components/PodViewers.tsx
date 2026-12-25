@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { openSocket } from '../lib/socket'
 
 /**
  * Logs and a web terminal for whatever pods a source points at.
@@ -71,10 +72,8 @@ export function PodLogs({ source, environments, selectedEnv, onEnvChange, title 
       return
     }
 
-    const token = localStorage.getItem('vesta-token')
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${proto}//${window.location.host}${source.wsBase}/logs/ws?environment=${encodeURIComponent(env)}&tail=${tail}&token=${encodeURIComponent(token || '')}`
-    const ws = new WebSocket(wsUrl)
+    const wsUrl = `${source.wsBase}/logs/ws?environment=${encodeURIComponent(env)}&tail=${tail}`
+    const ws = openSocket(wsUrl)
     wsRef.current = ws
     setLiveLines([])
 
@@ -360,12 +359,10 @@ export function PodTerminal({ source, environments, selectedEnv, onEnvChange, ti
       fitAddon.fit()
       xtermRef.current = term
 
-      const token = localStorage.getItem('vesta-token')
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const params = new URLSearchParams({ environment: env, pod, token: token || '' })
+      const params = new URLSearchParams({ environment: env, pod })
       if (container) params.set('container', container)
-      const wsUrl = `${proto}//${window.location.host}${source.wsBase}/exec?${params}`
-      const ws = new WebSocket(wsUrl)
+      const wsUrl = `${source.wsBase}/exec?${params}`
+      const ws = openSocket(wsUrl)
       wsRef.current = ws
 
       ws.onopen = () => {

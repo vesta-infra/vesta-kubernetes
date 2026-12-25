@@ -58,6 +58,10 @@ var (
 		Group: "kubernetes.getvesta.sh", Version: "v1alpha1", Resource: "vestaaddons",
 	}
 
+	VestaSecretStoreGVR = schema.GroupVersionResource{
+		Group: "kubernetes.getvesta.sh", Version: "v1alpha1", Resource: "vestasecretstores",
+	}
+
 	DeploymentGVR = schema.GroupVersionResource{
 		Group: "apps", Version: "v1", Resource: "deployments",
 	}
@@ -78,6 +82,10 @@ var (
 		Group: "networking.k8s.io", Version: "v1", Resource: "ingresses",
 	}
 
+	IngressClassGVR = schema.GroupVersionResource{
+		Group: "networking.k8s.io", Version: "v1", Resource: "ingressclasses",
+	}
+
 	// cert-manager resources backing the SSL providers settings. These are only present
 	// when the cluster admin has installed cert-manager, so every call against them must
 	// treat NotFound on the resource type itself as "not installed" rather than an error.
@@ -86,6 +94,11 @@ var (
 	}
 	CertificateGVR = schema.GroupVersionResource{
 		Group: "cert-manager.io", Version: "v1", Resource: "certificates",
+	}
+	// ChallengeGVR is the domain check behind an ACME certificate, and the only place that
+	// says why one is stuck.
+	ChallengeGVR = schema.GroupVersionResource{
+		Group: "acme.cert-manager.io", Version: "v1", Resource: "challenges",
 	}
 	CRDGVR = schema.GroupVersionResource{
 		Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions",
@@ -124,6 +137,25 @@ func NewClient() (*Client, error) {
 	}
 
 	return &Client{Dynamic: dyn, Clientset: cs, Config: config}, nil
+}
+
+// Bulk returns a client for work that touches many objects at once, such as a backup. The
+// ordinary client allows five requests a second and shares that with everything the UI asks.
+func (c *Client) Bulk() *Client {
+	if c.Config == nil {
+		return c
+	}
+	config := rest.CopyConfig(c.Config)
+	config.QPS, config.Burst = 50, 100
+	dyn, err := dynamic.NewForConfig(config)
+	if err != nil {
+		return c
+	}
+	cs, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return c
+	}
+	return &Client{Dynamic: dyn, Clientset: cs, Config: config}
 }
 
 func (c *Client) CreateResource(ctx context.Context, gvr schema.GroupVersionResource, namespace string, obj map[string]interface{}) (*unstructured.Unstructured, error) {

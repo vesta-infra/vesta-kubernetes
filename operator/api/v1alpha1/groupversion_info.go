@@ -31,5 +31,6 @@ func init() {
 		&VestaMiddleware{}, &VestaMiddlewareList{},
 		&VestaLogDrain{}, &VestaLogDrainList{},
 		&VestaAddon{}, &VestaAddonList{},
+		&VestaSecretStore{}, &VestaSecretStoreList{},
 	)
 }

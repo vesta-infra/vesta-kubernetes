@@ -36,6 +36,15 @@ type WebhookDeliveryFilter struct {
 	Offset     int
 }
 
+// textArray encodes a list for a NOT NULL column. pq.Array turns a nil slice into NULL
+// rather than '{}', which is how every delivery ever recorded used to be rejected.
+func textArray(items []string) interface{} {
+	if items == nil {
+		items = []string{}
+	}
+	return pq.Array(items)
+}
+
 func (d *DB) InsertWebhookDelivery(ctx context.Context, entry WebhookDelivery) (string, error) {
 	payload, _ := json.Marshal(entry.Payload)
 	if payload == nil {
@@ -46,17 +55,36 @@ func (d *DB) InsertWebhookDelivery(ctx context.Context, entry WebhookDelivery) (
 		`INSERT INTO webhook_deliveries (provider, event_type, delivery_id, repository, branch, commit_sha, payload, status, processing_result, apps_triggered, duration_ms, ip_address)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
 		entry.Provider, entry.EventType, entry.DeliveryID, entry.Repository, entry.Branch, entry.CommitSHA,
-		payload, entry.Status, entry.ProcessingResult, pq.Array(entry.AppsTriggered),
+		payload, entry.Status, entry.ProcessingResult, textArray(entry.AppsTriggered),
 		entry.DurationMs, entry.IPAddress,
 	).Scan(&id)
 	return id, err
 }
 
+// UpdateWebhookDelivery records how a delivery ended. One accepted without a signature stays
+// "unsigned" when it goes on to be processed: that mark is what tells an admin such
+// deliveries are still arriving, and the result says what came of it.
 func (d *DB) UpdateWebhookDelivery(ctx context.Context, id string, status string, result string, apps []string, durationMs int) error {
 	_, err := d.ExecContext(ctx,
-		`UPDATE webhook_deliveries SET status = $2, processing_result = $3, apps_triggered = $4, duration_ms = $5 WHERE id = $1`,
-		id, status, result, pq.Array(apps), durationMs,
+		`UPDATE webhook_deliveries
+		 SET status = CASE WHEN status = 'unsigned' AND $2::text = 'processed' THEN status ELSE $2::text END,
+		     processing_result = $3, apps_triggered = $4, duration_ms = $5
+		 WHERE id = $1`,
+		id, status, result, textArray(apps), durationMs,
 	)
+	return err
+}
+
+// PruneWebhookDeliveries drops deliveries older than keepFor, and all but the newest keepRows.
+//
+// Both limits are needed. The endpoint takes requests from anyone and records the rejected
+// ones too, so age alone would let a flood fill the disk within the window.
+func (d *DB) PruneWebhookDeliveries(ctx context.Context, keepFor time.Duration, keepRows int) error {
+	_, err := d.ExecContext(ctx,
+		`DELETE FROM webhook_deliveries
+		 WHERE created_at < now() - make_interval(secs => $1)
+		    OR id IN (SELECT id FROM webhook_deliveries ORDER BY created_at DESC, id OFFSET $2)`,
+		keepFor.Seconds(), keepRows)
 	return err
 }
 

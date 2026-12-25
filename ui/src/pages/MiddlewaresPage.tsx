@@ -22,8 +22,10 @@ const TYPE_FIELDS: Record<MiddlewareType, { blurb: string; fields: FieldSpec[] }
     blurb: 'Caps requests per client over a sliding window.',
     fields: [
       { key: 'average', label: 'Average', kind: 'number', help: 'Sustained requests allowed per period.' },
-      { key: 'burst', label: 'Burst', kind: 'number', help: 'How far a short spike may exceed the average.' },
-      { key: 'period', label: 'Period', kind: 'text', placeholder: '1s', help: 'Go duration. Empty means 1s.' },
+      { key: 'burst', label: 'Burst', kind: 'number', help: 'Requests allowed at the same moment. Empty means 1, which rejects ordinary pages that load several files at once.' },
+      { key: 'period', label: 'Period', kind: 'text', placeholder: '1s', help: 'Such as 1s, 30s or 1m. Empty means 1s.' },
+      { key: 'sourceCriterion.ipDepth', label: 'Load balancers or CDNs in front of Traefik', kind: 'number', placeholder: '0',
+        help: 'If one hides visitors’ addresses and this is 0, everyone shares a single limit. Traefik must also trust their X-Forwarded-For header. NGINX uses its own setting.' },
     ],
   },
   basicAuth: {
@@ -179,8 +181,8 @@ export default function MiddlewaresPage() {
                 </p>
                 {/* A middleware that cannot be projected is configuration that looks applied
                     and is not, which is the failure this whole surface exists to prevent. */}
-                {!mw.ready && mw.reason && (
-                  <p className="text-[11px] text-status-failed mt-1.5">Not active: {mw.reason}</p>
+                {mw.reason && (
+                  <p className={`text-[11px] mt-1.5 ${mw.ready ? 'text-text-secondary' : 'text-status-failed'}`}>{mw.ready ? mw.reason : `Not active: ${mw.reason}`}</p>
                 )}
               </div>
               <div className="flex gap-2 shrink-0">
@@ -303,7 +305,22 @@ function MiddlewareForm({ existing, onClose, onSaved }: {
     })
   }
 
+  // A dotted key is a field one level down. The parent goes when its last field does.
+  function getField(key: string) {
+    const [parent, child] = key.split('.')
+    return child ? config[parent]?.[child] : config[parent]
+  }
+
   function setField(key: string, value: any) {
+    const [parent, child] = key.split('.')
+    if (child) {
+      setConfig(prev => {
+        const nested = { ...(prev[parent] ?? {}), [child]: value }
+        if (value === '' || value === undefined) delete nested[child]
+        return { ...prev, [parent]: Object.keys(nested).length > 0 ? nested : undefined }
+      })
+      return
+    }
     setConfig(prev => ({ ...prev, [key]: value }))
   }
 
@@ -379,7 +396,7 @@ function MiddlewareForm({ existing, onClose, onSaved }: {
               />
             )}
             {spec.fields.map(field => (
-              <FieldInput key={field.key} field={field} value={config[field.key]} onChange={v => setField(field.key, v)} />
+              <FieldInput key={field.key} field={field} value={getField(field.key)} onChange={v => setField(field.key, v)} />
             ))}
           </div>
         )}

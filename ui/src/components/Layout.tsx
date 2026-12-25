@@ -20,6 +20,7 @@ const mainNavItems: NavItem[] = [
   { to: '/log-drains', label: 'Log Drains', icon: 'logDrains' },
   { to: '/templates', label: 'Templates', icon: 'templates' },
   { to: '/health', label: 'Health', icon: 'health' },
+  { to: '/cluster', label: 'Cluster', icon: 'server' },
 ]
 const settingsItem: NavItem = { to: '/settings', label: 'Settings', icon: 'settings' }
 const allNavItems = [...mainNavItems, settingsItem]
@@ -30,7 +31,7 @@ const rawVersion = import.meta.env.VITE_APP_VERSION || 'dev'
 const appVersion = /^\d/.test(rawVersion) ? `v${rawVersion}` : rawVersion
 
 // Pages that render their own PageHeader. Every other page gets a title from the shell.
-const SELF_TITLED = ['/', '/apps', '/apps/:appId', '/projects', '/projects/:projectId', '/secrets', '/middlewares', '/log-drains', '/templates', '/health', '/settings']
+const SELF_TITLED = ['/', '/apps', '/apps/:appId', '/projects', '/projects/:projectId', '/secrets', '/middlewares', '/log-drains', '/templates', '/health', '/cluster', '/settings']
 
 const collapseKey = (user?: string) => `vesta-sidebar-collapsed:${user || 'anon'}`
 
@@ -105,7 +106,7 @@ export default function Layout() {
     navigate('/login')
   }
 
-  const visibleMain = mainNavItems.filter((item) => !(role === 'viewer' && item.to === '/secrets'))
+  const visibleMain = mainNavItems.filter((item) => !(role === 'viewer' && item.to === '/secrets') && !(role !== 'admin' && item.to === '/cluster'))
   const showSettings = role !== 'viewer'
   const selfTitled = SELF_TITLED.some((p) => matchPath(p, location.pathname))
   const pageTitle = allNavItems.find(

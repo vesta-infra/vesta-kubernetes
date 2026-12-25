@@ -2,10 +2,13 @@ package handlers
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -247,10 +250,17 @@ func (h *Handler) GetAppMiddlewares(c *gin.Context) {
 	}
 
 	names, inherited := resolveMiddlewaresForEnv(app.Object, env)
+	controller := ""
+	if len(names) > 0 {
+		project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
+		controller = h.ingressController(c.Request.Context(), app.Object, project+"-"+env, appID)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"middlewares": names,
 		"inherited":   inherited,
 		"environment": env,
+		// What each does less of, or not at all, on this app's ingress controller.
+		"notices": h.middlewareNotices(c.Request.Context(), controller, names),
 	})
 }
 
@@ -450,6 +460,9 @@ func validateMiddlewarePayload(req middlewareRequest) error {
 	if req.Type == "raw" && len(req.Config) != 1 {
 		return fmt.Errorf("a raw middleware must name exactly one Traefik middleware type, found %d", len(req.Config))
 	}
+	if req.Type == "rateLimit" {
+		return validateRateLimit(req.Config)
+	}
 	if req.Type == "basicAuth" {
 		// Two ways to configure it: enter usernames and passwords, which Vesta hashes and
 		// stores in a Secret it owns, or name a Secret you manage yourself. Credentials
@@ -473,6 +486,65 @@ func validateMiddlewarePayload(req middlewareRequest) error {
 		}
 	}
 	return nil
+}
+
+// validateRateLimit catches what would otherwise be stored and limit nothing. Kubernetes
+// drops fields it does not know, so a misspelt one vanishes without an error.
+func validateRateLimit(config map[string]interface{}) error {
+	if key := unknownKey(config, "average", "burst", "period", "sourceCriterion"); key != "" {
+		return fmt.Errorf("rateLimit has no field %q; use average, burst, period or sourceCriterion", key)
+	}
+	average, ok := wholeNumber(config["average"])
+	if !ok || average < 1 {
+		return fmt.Errorf("average must be a whole number, 1 or more: without it nothing is limited")
+	}
+	if raw, set := config["burst"]; set {
+		if burst, ok := wholeNumber(raw); !ok || burst < 0 {
+			return fmt.Errorf("burst must be a whole number, 0 or more")
+		}
+	}
+	if raw, set := config["period"]; set {
+		text, _ := raw.(string)
+		if period, err := time.ParseDuration(text); err != nil || period <= 0 {
+			return fmt.Errorf("period must be a duration such as 1s, 30s or 1m")
+		}
+	}
+	if raw, set := config["sourceCriterion"]; set {
+		source, ok := raw.(map[string]interface{})
+		if !ok || unknownKey(source, "requestHeaderName", "requestHost", "ipDepth") != "" {
+			return fmt.Errorf("sourceCriterion takes requestHeaderName, requestHost or ipDepth")
+		}
+		if len(source) > 1 {
+			return fmt.Errorf("sourceCriterion takes only one of requestHeaderName, requestHost or ipDepth")
+		}
+		if raw, set := source["ipDepth"]; set {
+			if depth, ok := wholeNumber(raw); !ok || depth < 0 {
+				return fmt.Errorf("ipDepth must be a whole number, 0 or more")
+			}
+		}
+	}
+	return nil
+}
+
+func unknownKey(config map[string]interface{}, known ...string) string {
+	for key := range config {
+		if !slices.Contains(known, key) {
+			return key
+		}
+	}
+	return ""
+}
+
+func wholeNumber(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), n == math.Trunc(n)
+	}
+	return 0, false
 }
 
 func middlewareSpecFrom(req middlewareRequest) map[string]interface{} {

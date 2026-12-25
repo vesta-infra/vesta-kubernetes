@@ -93,11 +93,13 @@ func (d *DB) DeleteNotificationChannel(id string) error {
 	return err
 }
 
+// GetChannelsForEvent returns the enabled channels subscribed to an event. A channel with no
+// events selected gets all of them, which is what the UI says about it.
 func (d *DB) GetChannelsForEvent(projectID, eventType string) ([]NotificationChannel, error) {
 	rows, err := d.Query(
 		`SELECT id, project_id, name, type, config, events, enabled, created_at, updated_at
 		 FROM notification_channels
-		 WHERE project_id = $1 AND enabled = true AND $2 = ANY(events)
+		 WHERE project_id = $1 AND enabled = true AND (cardinality(events) = 0 OR $2 = ANY(events))
 		 ORDER BY created_at`, projectID, eventType)
 	if err != nil {
 		return nil, err

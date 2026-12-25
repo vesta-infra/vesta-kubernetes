@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
@@ -52,6 +55,13 @@ func (h *Handler) findUIIngress(ctx context.Context) (*unstructured.Unstructured
 	}
 }
 
+func (s UIDomainSettings) url() string {
+	if s.TLS {
+		return "https://" + s.Host
+	}
+	return "http://" + s.Host
+}
+
 // GetUIDomain reports how the dashboard is currently exposed.
 func (h *Handler) GetUIDomain(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -62,7 +72,7 @@ func (h *Handler) GetUIDomain(c *gin.Context) {
 		return
 	}
 
-	settings := UIDomainSettings{ClusterIssuer: h.instanceDefaultIssuer(ctx)}
+	settings := UIDomainSettings{TLS: true, ClusterIssuer: h.instanceDefaultIssuer(ctx)}
 	certReady, certMessage := false, ""
 
 	if ing != nil {
@@ -71,18 +81,61 @@ func (h *Handler) GetUIDomain(c *gin.Context) {
 			certReady, certMessage = h.certificateStatus(ctx, ing)
 		}
 	}
+	classes, err := h.ingressClasses(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"configured":  ing != nil,
-		"settings":    settings,
-		"certReady":   certReady,
-		"certMessage": certMessage,
-		"namespace":   ReleaseNamespace(),
-		// The chart re-renders this Ingress from values on every upgrade, so a change
-		// made here is reverted unless the same values are given to Helm. Rather than
-		// pretend otherwise, hand the caller the flags that make it stick.
-		"helmValues": helmFlagsFor(settings),
+		"configured":     ing != nil,
+		"settings":       settings,
+		"certReady":      certReady,
+		"certMessage":    certMessage,
+		"namespace":      ReleaseNamespace(),
+		"ingressClasses": classes,
+		// What the hostname has to point at.
+		"addresses": h.ingressAddresses(ctx, ing),
 	})
+}
+
+// ingressAddresses returns where the ingress controller can be reached from outside: what
+// the dashboard's own Ingress reports, or before there is one, the load balancers serving
+// web traffic. Empty when neither says, as on a cluster reached through its node addresses.
+func (h *Handler) ingressAddresses(ctx context.Context, ing *unstructured.Unstructured) []string {
+	out := []string{}
+	add := func(v string) {
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	if ing != nil {
+		points, _, _ := unstructured.NestedSlice(ing.Object, "status", "loadBalancer", "ingress")
+		for _, p := range points {
+			if m, ok := p.(map[string]interface{}); ok {
+				add(getNestedString(m, "ip"))
+				add(getNestedString(m, "hostname"))
+			}
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	services, err := h.K8s.Clientset.CoreV1().Services("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return out
+	}
+	for _, svc := range services.Items {
+		if svc.Spec.Type != corev1.ServiceTypeLoadBalancer ||
+			!slices.ContainsFunc(svc.Spec.Ports, func(p corev1.ServicePort) bool { return p.Port == 443 }) {
+			continue
+		}
+		for _, p := range svc.Status.LoadBalancer.Ingress {
+			add(p.IP)
+			add(p.Hostname)
+		}
+	}
+	return out
 }
 
 // certificateStatus reports whether cert-manager has issued for this Ingress yet.
@@ -139,22 +192,6 @@ func readIngressSettings(ing *unstructured.Unstructured) UIDomainSettings {
 	return s
 }
 
-// helmFlagsFor renders the --set flags that persist a change across `helm upgrade`.
-func helmFlagsFor(s UIDomainSettings) []string {
-	flags := []string{
-		"--set ui.ingress.enabled=true",
-		fmt.Sprintf("--set ui.ingress.host=%s", s.Host),
-		fmt.Sprintf("--set ui.ingress.tls=%t", s.TLS),
-	}
-	if s.TLS && s.ClusterIssuer != "" {
-		flags = append(flags, fmt.Sprintf("--set ui.ingress.clusterIssuer=%s", s.ClusterIssuer))
-	}
-	if s.IngressClassName != "" {
-		flags = append(flags, fmt.Sprintf("--set ui.ingress.ingressClassName=%s", s.IngressClassName))
-	}
-	return flags
-}
-
 // UpdateUIDomain changes the hostname and certificate issuer of the dashboard itself.
 func (h *Handler) UpdateUIDomain(c *gin.Context) {
 	var req UIDomainSettings
@@ -174,66 +211,160 @@ func (h *Handler) UpdateUIDomain(c *gin.Context) {
 
 	ctx := c.Request.Context()
 
-	// An issuer that does not exist produces an Ingress that never gets a certificate,
-	// and cert-manager reports that far from here. Check it while we can still say so.
-	if req.TLS && req.ClusterIssuer != "" {
-		if _, err := h.K8s.GetClusterResource(ctx, k8s.ClusterIssuerGVR, req.ClusterIssuer); err != nil {
-			c.JSON(http.StatusBadRequest, models.ErrorResponse{
-				Code:    400,
-				Message: fmt.Sprintf("no ClusterIssuer named %q; create it under SSL Certificates first", req.ClusterIssuer),
-			})
-			return
-		}
-	}
-
 	ing, err := h.findUIIngress(ctx)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return
 	}
-	if ing == nil {
-		c.JSON(http.StatusConflict, models.ErrorResponse{
-			Code:    409,
-			Message: "the dashboard has no ingress yet",
-			Details: "enable it once with: helm upgrade ... --set ui.ingress.enabled=true --set ui.ingress.host=" + req.Host,
-		})
+	creating := ing == nil
+	if creating {
+		if ing, err = h.newUIIngress(ctx); err != nil {
+			c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: err.Error()})
+			return
+		}
+	}
+	previous := readIngressSettings(ing)
+	if req.IngressClassName, err = h.uiIngressClass(ctx, req.IngressClassName, previous.IngressClassName); err != nil {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
-
-	previous := readIngressSettings(ing)
 	// Read the backend and TLS secret off the live object rather than reconstructing
 	// them. They match the ingress name in the stock chart, but that is a coincidence of
 	// the templates, not a contract -- and a wrong service name produces an Ingress that
 	// routes nowhere while looking entirely healthy.
 	backend, secretName := existingBackend(ing)
+	if req.ClusterIssuer, err = h.uiCertificateIssuer(ctx, req, secretName); err != nil {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
+	}
+
 	patch := buildUIIngressPatch(backend, secretName, req)
-	patchBytes, err := json.Marshal(patch)
+	patch["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})[setInUIAnnotation] = "domain"
+	if creating {
+		applyToNew(ing, patch)
+		_, err = h.K8s.CreateResource(ctx, k8s.IngressGVR, ing.GetNamespace(), ing.Object)
+	} else {
+		var body []byte
+		if body, err = json.Marshal(patch); err == nil {
+			_, err = h.K8s.PatchResource(ctx, k8s.IngressGVR, ing.GetNamespace(), ing.GetName(), body)
+		}
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return
 	}
+	h.followPublicURL(c, previous, req)
 
-	if _, err := h.K8s.PatchResource(ctx, k8s.IngressGVR, ing.GetNamespace(), ing.GetName(), patchBytes); err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"settings":   req,
-		"previous":   previous,
-		"helmValues": helmFlagsFor(req),
-		"note":       "the certificate can take a minute to issue; the old hostname stops working immediately",
-	})
+	c.JSON(http.StatusOK, gin.H{"settings": req, "previous": previous, "url": req.url()})
 
 	h.auditLog(c, "ui_domain_update", "ingress", ing.GetName(), ing.GetName(), "", "",
 		map[string]interface{}{"from": previous.Host, "to": req.Host, "clusterIssuer": req.ClusterIssuer})
 }
 
-// buildUIIngressPatch produces the merge patch for a hostname and issuer change.
+// applyToNew fills an Ingress not created yet from the patch an existing one would get.
+func applyToNew(ing *unstructured.Unstructured, patch map[string]interface{}) {
+	spec := map[string]interface{}{}
+	for key, value := range patch["spec"].(map[string]interface{}) {
+		if value != nil {
+			spec[key] = value
+		}
+	}
+	ing.Object["spec"] = spec
+	annotations := ing.GetAnnotations()
+	for key, value := range patch["metadata"].(map[string]interface{})["annotations"].(map[string]interface{}) {
+		if v, ok := value.(string); ok {
+			annotations[key] = v
+		}
+	}
+	ing.SetAnnotations(annotations)
+}
+
+// newUIIngress starts the Ingress the chart would have made with ui.ingress.enabled.
 //
-// The rules and tls lists are sent whole. PatchResource uses a JSON merge patch, which
-// replaces arrays outright rather than merging them, so a partial list would silently
-// drop the backend and leave an Ingress that routes nowhere.
+// It takes the dashboard Service's name, labels and Helm ownership, so that turning that
+// value on later adopts this one instead of failing because it already exists.
+func (h *Handler) newUIIngress(ctx context.Context) (*unstructured.Unstructured, error) {
+	list, err := h.K8s.Clientset.CoreV1().Services(ReleaseNamespace()).List(ctx,
+		metav1.ListOptions{LabelSelector: "app.kubernetes.io/part-of=vesta,app.kubernetes.io/component=" + uiIngressComponent})
+	if err != nil {
+		return nil, err
+	}
+	if len(list.Items) != 1 {
+		return nil, fmt.Errorf("expected one service for the dashboard in %s, found %d", ReleaseNamespace(), len(list.Items))
+	}
+	svc := list.Items[0]
+	ing := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{}}}
+	ing.SetAPIVersion("networking.k8s.io/v1")
+	ing.SetKind("Ingress")
+	ing.SetName(svc.Name)
+	ing.SetNamespace(svc.Namespace)
+	ing.SetLabels(svc.Labels)
+	// NGINX refuses uploads over 1 MB by default, and a backup can be larger.
+	annotations := map[string]string{"nginx.ingress.kubernetes.io/proxy-body-size": "64m"}
+	for key, value := range svc.Annotations {
+		if strings.HasPrefix(key, "meta.helm.sh/") {
+			annotations[key] = value
+		}
+	}
+	ing.SetAnnotations(annotations)
+	return ing, nil
+}
+
+// uiIngressClass picks the class for the dashboard: the one asked for, the one it has, the
+// default for apps, or the cluster's. With none of those nothing would serve the hostname.
+func (h *Handler) uiIngressClass(ctx context.Context, asked, current string) (string, error) {
+	if asked != "" && asked != current {
+		return asked, h.checkIngressClass(ctx, asked)
+	}
+	if current != "" {
+		return current, nil
+	}
+	if cfg, err := h.vestaConfig(ctx); err == nil {
+		if name, _, _ := unstructured.NestedString(cfg.Object, "spec", "ingressClassName"); name != "" {
+			return name, nil
+		}
+	}
+	classes, err := h.ingressClasses(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, k := range classes {
+		if k.Default || len(classes) == 1 {
+			return k.Name, nil
+		}
+	}
+	if len(classes) > 1 {
+		return "", fmt.Errorf("choose which ingress class serves the dashboard")
+	}
+	return "", fmt.Errorf("the cluster has no ingress controller to serve a hostname; install one such as Traefik or ingress-nginx first")
+}
+
+// uiCertificateIssuer settles who issues the certificate. HTTPS with nobody to issue one is
+// refused, since the browser would be shown the ingress controller's own certificate.
+func (h *Handler) uiCertificateIssuer(ctx context.Context, req UIDomainSettings, secretName string) (string, error) {
+	if !req.TLS {
+		return "", nil
+	}
+	issuer := req.ClusterIssuer
+	if issuer == "" {
+		if _, err := h.K8s.Clientset.CoreV1().Secrets(ReleaseNamespace()).Get(ctx, secretName, metav1.GetOptions{}); err == nil {
+			// Supplied by hand, or issued earlier and still named here: leave it be.
+			if ing, err := h.findUIIngress(ctx); err == nil && ing != nil && readIngressSettings(ing).ClusterIssuer == "" {
+				return "", nil
+			}
+		}
+		if issuer = h.instanceDefaultIssuer(ctx); issuer == "" {
+			return "", fmt.Errorf("there is no certificate issuer yet: add one under SSL Certificates, or turn HTTPS off for now")
+		}
+	}
+	// An issuer that does not exist produces an Ingress that never gets a certificate,
+	// and cert-manager reports that far from here. Check it while we can still say so.
+	if _, err := h.K8s.GetClusterResource(ctx, k8s.ClusterIssuerGVR, issuer); err != nil {
+		return "", fmt.Errorf("no certificate issuer named %q; create it under SSL Certificates first", issuer)
+	}
+	return issuer, nil
+}
+
 // existingBackend returns the service the dashboard ingress currently points at, and the
 // TLS secret it currently uses, falling back to the chart's naming when absent.
 func existingBackend(ing *unstructured.Unstructured) (service string, secret string) {
@@ -265,6 +396,11 @@ func existingBackend(ing *unstructured.Unstructured) (service string, secret str
 	return service, secret
 }
 
+// buildUIIngressPatch produces the merge patch for a hostname and issuer change.
+//
+// The rules and tls lists are sent whole. PatchResource uses a JSON merge patch, which
+// replaces arrays outright rather than merging them, so a partial list would silently
+// drop the backend and leave an Ingress that routes nowhere.
 func buildUIIngressPatch(service, secretName string, s UIDomainSettings) map[string]interface{} {
 	spec := map[string]interface{}{
 		"rules": []interface{}{
@@ -306,6 +442,10 @@ func buildUIIngressPatch(service, secretName string, s UIDomainSettings) map[str
 		annotations["cert-manager.io/cluster-issuer"] = s.ClusterIssuer
 	} else {
 		annotations["cert-manager.io/cluster-issuer"] = nil
+	}
+
+	if s.IngressClassName != "" {
+		spec["ingressClassName"] = s.IngressClassName
 	}
 
 	return map[string]interface{}{

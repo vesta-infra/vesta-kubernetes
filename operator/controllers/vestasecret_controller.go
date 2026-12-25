@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -38,6 +39,9 @@ type VestaSecretReconciler struct {
 	// ECR exchanges an IAM access key for an Amazon ECR registry login. Nil means the real
 	// AWS API; tests substitute a fake.
 	ECR ECRTokenSource
+
+	// Stores reads values kept outside the cluster.
+	Stores *SecretStores
 }
 
 func (r *VestaSecretReconciler) ecrTokens() ECRTokenSource {
@@ -83,6 +87,10 @@ func (r *VestaSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		// is nothing to re-read. Re-reading through the cache is what produced
 		// "the object has been modified" on the status update below: the cache still held
 		// the pre-patch resourceVersion.
+	}
+
+	if vs.Spec.ExternalSecret != nil {
+		return r.reconcileExternal(ctx, &vs)
 	}
 
 	logger.Info("reconciling VestaSecret", "name", vs.Name, "namespace", vs.Namespace)
@@ -176,6 +184,8 @@ func (r *VestaSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	vs.Status.LastSyncedAt = time.Now().UTC().Format(time.RFC3339)
 	vs.Status.SecretName = secret.Name
 	vs.Status.TokenExpiresAt = ""
+	// In case this secret used to come from a store.
+	vs.Status.Message, vs.Status.Keys, vs.Status.LastAttemptAt = "", nil, ""
 	if !ecrExpires.IsZero() {
 		vs.Status.TokenExpiresAt = ecrExpires.UTC().Format(time.RFC3339)
 	}
@@ -272,5 +282,8 @@ func (r *VestaSecretReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&vestav1alpha1.VestaSecret{}).
 		Owns(&corev1.Secret{}).
+		// Reading from a store or AWS waits on the network, and one slow answer must not
+		// hold up every other secret.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4}).
 		Complete(r)
 }

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import { PageHeader } from '../components/ui'
+import RegistrySetupModal from '../components/RegistrySetupModal'
 
 const CATEGORIES = [
   { key: '', label: 'All' },
@@ -11,6 +12,7 @@ const CATEGORIES = [
   { key: 'database', label: 'Database' },
   { key: 'messaging', label: 'Messaging' },
   { key: 'storage', label: 'Storage' },
+  { key: 'registry', label: 'Registry' },
 ]
 
 export default function TemplatesPage() {
@@ -108,7 +110,7 @@ export default function TemplatesPage() {
  transition-all duration-200 group-hover:border-border-hover group-hover:text-text-primary
  hover:!bg-accent hover:!text-surface-0 hover:!border-accent"
                 >
-                  Deploy
+                  {tmpl.id === 'registry' ? 'Set up' : 'Deploy'}
                 </button>
               </div>
             </div>
@@ -116,7 +118,14 @@ export default function TemplatesPage() {
         })}
       </div>
 
-      {deployingId && (
+      {deployingId === 'registry' && (
+        <RegistrySetupModal
+          template={templates?.items?.find((t: any) => t.id === deployingId)}
+          onClose={() => setDeployingId(null)}
+        />
+      )}
+
+      {deployingId && deployingId !== 'registry' && (
         <DeployTemplateModal
           templateId={deployingId}
           template={templates?.items?.find((t: any) => t.id === deployingId)}

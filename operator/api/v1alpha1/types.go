@@ -931,6 +931,8 @@ type BuildpackConfig struct {
 	RunCommand   string `json:"runCommand,omitempty"`
 }
 
+// ExternalSecretsConfig was reserved before secret stores existed and is not read. See
+// VestaSecretStore.
 type ExternalSecretsConfig struct {
 	Enabled  bool         `json:"enabled"`
 	Provider string       `json:"provider,omitempty"`
@@ -1082,15 +1084,106 @@ type TLSSecretConfig struct {
 	Key  string `json:"key"`
 }
 
+// ExternalSecretRef takes a secret's values from a secret store instead of from Data, which
+// is ignored when this is set.
 type ExternalSecretRef struct {
-	Provider string               `json:"provider"`
-	Path     string               `json:"path"`
-	Keys     []ExternalKeyMapping `json:"keys,omitempty"`
+	// Store names a VestaSecretStore.
+	Store string `json:"store,omitempty"`
+	// Provider is not read: the store decides. Kept so that nothing stored is rejected.
+	Provider string `json:"provider,omitempty"`
+	// Path is relative to the store's pathPrefix. {project} and {environment} are replaced,
+	// so one definition can read a different path in each environment.
+	Path string `json:"path"`
+	// Keys picks and renames values. Empty takes everything at Path under its own name.
+	Keys []ExternalKeyMapping `json:"keys,omitempty"`
 }
 
 type ExternalKeyMapping struct {
 	RemoteKey string `json:"remoteKey"`
-	LocalKey  string `json:"localKey"`
+	// LocalKey is the name apps see. Empty keeps RemoteKey.
+	LocalKey string `json:"localKey,omitempty"`
+}
+
+// VestaSecretStore is a place outside the cluster that secret values are read from. It lives
+// in vesta-system and is an administrator's to manage; projects refer to it by name.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Address",type=string,JSONPath=`.spec.vault.address`
+// +kubebuilder:printcolumn:name="Ready",type=boolean,JSONPath=`.status.ready`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:resource:shortName=vss
+type VestaSecretStore struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   VestaSecretStoreSpec   `json:"spec,omitempty"`
+	Status VestaSecretStoreStatus `json:"status,omitempty"`
+}
+
+type VestaSecretStoreSpec struct {
+	// Provider is "vault" for both HashiCorp Vault and OpenBao, which share an API.
+	// +kubebuilder:validation:Enum=vault
+	Provider string `json:"provider"`
+
+	// AllProjects lets every project use this store. Otherwise only those in Projects may,
+	// so a store naming neither is usable by nobody.
+	AllProjects bool     `json:"allProjects,omitempty"`
+	Projects    []string `json:"projects,omitempty"`
+
+	// PathPrefix goes in front of every path a project asks for, and cannot be escaped.
+	// With {project} in it, each project is confined to its own part of the store.
+	PathPrefix string `json:"pathPrefix,omitempty"`
+
+	// RefreshSeconds is how often values are read again. Zero means 300.
+	// +kubebuilder:validation:Minimum=0
+	RefreshSeconds int32 `json:"refreshSeconds,omitempty"`
+
+	Vault *VaultStoreConfig `json:"vault,omitempty"`
+}
+
+type VaultStoreConfig struct {
+	Address string `json:"address"`
+	// Namespace is a Vault namespace, not a Kubernetes one.
+	Namespace string `json:"namespace,omitempty"`
+	// Mount is where the key/value engine is mounted. Empty means "secret".
+	Mount string `json:"mount,omitempty"`
+	// KVVersion of the key/value engine. Zero means 2.
+	// +kubebuilder:validation:Enum=0;1;2
+	KVVersion int32 `json:"kvVersion,omitempty"`
+	// CABundle is PEM, for a server whose certificate is not publicly trusted.
+	CABundle string `json:"caBundle,omitempty"`
+
+	Auth VaultStoreAuth `json:"auth,omitempty"`
+}
+
+type VaultStoreAuth struct {
+	// +kubebuilder:validation:Enum=token;approle;kubernetes
+	Method string `json:"method,omitempty"`
+	// MountPath of the auth method, when it is not mounted under its own name.
+	MountPath string `json:"mountPath,omitempty"`
+	// Role is the role name for kubernetes, and the role ID for approle.
+	Role string `json:"role,omitempty"`
+	// CredentialRef points at the token or AppRole secret ID, in vesta-system.
+	CredentialRef *DrainSecretRef `json:"credentialRef,omitempty"`
+}
+
+type VestaSecretStoreStatus struct {
+	Ready     bool   `json:"ready,omitempty"`
+	Message   string `json:"message,omitempty"`
+	CheckedAt string `json:"checkedAt,omitempty"`
+	// TokenExpiresAt is when a token entered by hand stops working, if it does.
+	TokenExpiresAt     string `json:"tokenExpiresAt,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	// SyncRequest is the last manual check that was carried out.
+	SyncRequest string `json:"syncRequest,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+type VestaSecretStoreList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []VestaSecretStore `json:"items"`
 }
 
 type VestaSecretStatus struct {
@@ -1106,6 +1199,18 @@ type VestaSecretStatus struct {
 	// credentials whose login is short-lived (Amazon ECR). The operator replaces it well
 	// before then.
 	TokenExpiresAt string `json:"tokenExpiresAt,omitempty"`
+
+	// The rest is set only for values read from a secret store.
+
+	// Message says why the last read failed. The values from LastSyncedAt stay in use.
+	Message string `json:"message,omitempty"`
+	// Keys are the names of the values in the generated Secret.
+	Keys []string `json:"keys,omitempty"`
+	// LastAttemptAt is the last read, whether or not it worked.
+	LastAttemptAt      string `json:"lastAttemptAt,omitempty"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	// SyncRequest is the last manual sync that was carried out.
+	SyncRequest string `json:"syncRequest,omitempty"`
 }
 
 // +kubebuilder:object:root=true

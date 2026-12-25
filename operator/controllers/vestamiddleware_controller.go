@@ -64,6 +64,22 @@ func (r *VestaMiddlewareReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// A missing Traefik CRD is a configuration fact about the cluster, not a transient
 	// error: requeuing forever would bury the real reason in reconcile noise.
 	if !r.traefikInstalled() {
+		// The app reconciler writes these onto NGINX Ingresses itself; what is left to do
+		// here is say so, and withdraw credentials from environments that let go of them.
+		if r.nginxInstalled(ctx) {
+			active, notice := nginxSupport(mw.Spec)
+			var wanted []string
+			if active {
+				var err error
+				if wanted, err = r.namespacesReferencing(ctx, mw.Name); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if err := r.garbageCollectSecrets(ctx, mw.Name, wanted); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.setStatus(ctx, &mw, active, notice, wanted)
+		}
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, r.setStatus(ctx, &mw, false,
 			"Traefik CRD traefik.io/v1alpha1 Middleware is not installed in this cluster", nil)
 	}

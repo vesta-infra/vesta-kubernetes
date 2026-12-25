@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -186,6 +187,11 @@ func (h *Handler) DeleteProject(c *gin.Context) {
 	if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaProjectGVR, vestaSystemNS, projectID); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return
+	}
+
+	// Left behind, these would describe apps for a project of the same name created later.
+	if err := h.DB.DeleteProjectConfigSources(c.Request.Context(), projectID); err != nil {
+		log.Printf("[config-sync] could not forget the sources of %s: %v", projectID, err)
 	}
 
 	h.auditLog(c, "delete_project", "project", projectID, projectID, projectID, "", nil)

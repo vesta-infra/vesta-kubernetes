@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
 )
@@ -26,6 +28,7 @@ type appTemplate struct {
 	HealthPath  string            `json:"healthPath,omitempty"`
 	DataPath    string            `json:"dataPath,omitempty"`
 	Command     string            `json:"command,omitempty"`
+	StorageSize string            `json:"storageSize,omitempty"` // default volume size; 1Gi when empty
 }
 
 type extraPort struct {
@@ -46,6 +49,7 @@ var builtinTemplates = []appTemplate{
 	{ID: "rabbitmq", Name: "RabbitMQ", Description: "Message broker with management UI", Category: "messaging", Icon: "🐰", Image: "rabbitmq", Tag: "3-management-alpine", Port: 5672, ExtraPorts: []extraPort{{Name: "management", Port: 15672}}, EnvVars: map[string]string{"RABBITMQ_DEFAULT_USER": "admin", "RABBITMQ_DEFAULT_PASS": "changeme"}, DataPath: "/var/lib/rabbitmq"},
 	{ID: "minio", Name: "MinIO", Description: "S3-compatible object storage", Category: "storage", Icon: "📦", Image: "minio/minio", Tag: "latest", Port: 9000, EnvVars: map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"}, DataPath: "/data", Command: "server /data"},
 	{ID: "kafka", Name: "Kafka", Description: "Distributed event streaming platform (KRaft mode)", Category: "messaging", Icon: "📨", Image: "apache/kafka", Tag: "latest", Port: 9092, ExtraPorts: []extraPort{{Name: "controller", Port: 9093}}, DataPath: "/tmp/kraft-combined-logs"},
+	{ID: registryTemplateID, Name: "Container Registry", Description: "Store the images your builds and CI push: host one here, or connect a registry you already use", Category: "registry", Icon: "🗃️", Image: "registry", Tag: "2", Port: 5000, HealthPath: "/", DataPath: "/var/lib/registry", Command: registryCommand, StorageSize: "20Gi"},
 }
 
 func (h *Handler) ListTemplates(c *gin.Context) {
@@ -69,11 +73,15 @@ func (h *Handler) ListTemplates(c *gin.Context) {
 func (h *Handler) DeployTemplate(c *gin.Context) {
 	templateId := c.Param("id")
 	var req struct {
-		Project      string                 `json:"project" binding:"required"`
-		Environments []string               `json:"environments,omitempty"`
-		Name         string                 `json:"name,omitempty"`
-		StorageSize  string                 `json:"storageSize,omitempty"`
-		Overrides    map[string]interface{} `json:"overrides,omitempty"`
+		Project      string   `json:"project" binding:"required"`
+		Environments []string `json:"environments,omitempty"`
+		Name         string   `json:"name,omitempty"`
+		StorageSize  string   `json:"storageSize,omitempty"`
+		// Domain and ClusterIssuer apply to the registry template. An empty issuer means
+		// the platform's default.
+		Domain        string                 `json:"domain,omitempty"`
+		ClusterIssuer string                 `json:"clusterIssuer,omitempty"`
+		Overrides     map[string]interface{} `json:"overrides,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "message": err.Error()})
@@ -98,10 +106,21 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 		appName = tmpl.ID
 	}
 
+	var reg *registryInstall
+	if tmpl.ID == registryTemplateID {
+		if reg = h.prepareRegistry(c, req.Project, appName, req.Environments, req.Domain); reg == nil {
+			return
+		}
+	}
+
 	// Build the app spec
 	envs := make([]interface{}, 0)
 	for _, e := range req.Environments {
-		envs = append(envs, map[string]interface{}{"name": e, "replicas": 1})
+		env := map[string]interface{}{"name": e, "replicas": 1}
+		if reg != nil {
+			env["ingress"] = reg.ingress(req.ClusterIssuer)
+		}
+		envs = append(envs, env)
 	}
 
 	runtime := map[string]interface{}{
@@ -120,6 +139,10 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 				"value": v,
 			})
 		}
+	}
+
+	if reg != nil {
+		secretData = reg.secrets
 	}
 
 	if len(plainEnvVars) > 0 {
@@ -162,7 +185,11 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 				},
 				"spec": secretSpec,
 			}
-			if _, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, secretObj); err != nil {
+			_, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaSecretGVR, namespace, secretObj)
+			if reg != nil && k8serrors.IsAlreadyExists(err) {
+				err = h.replaceSecretData(c.Request.Context(), namespace, secretName, secretSpec)
+			}
+			if err != nil {
 				if !strings.Contains(err.Error(), "already exists") {
 					c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: fmt.Sprintf("failed to create secret for env %s: %v", env, err)})
 					return
@@ -183,7 +210,7 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 	// Add volume mount if template needs persistent storage (operator creates the PVC)
 	if tmpl.DataPath != "" {
 		pvcName := appName + "-data"
-		storageSize := req.StorageSize
+		storageSize := firstNonEmpty(req.StorageSize, tmpl.StorageSize)
 		if storageSize == "" {
 			storageSize = "1Gi"
 		}
@@ -242,18 +269,37 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 		"spec": spec,
 	}
 
+	if reg != nil {
+		if err := h.createRegistryCredential(c.Request.Context(), req.Project, reg); err != nil {
+			c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: fmt.Sprintf("failed to create the registry credential: %v", err)})
+			return
+		}
+	}
+
 	created, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, obj)
 	if err != nil {
+		if reg != nil {
+			_ = h.K8s.DeleteResource(c.Request.Context(), k8s.VestaSecretGVR, vestaSystemNS, reg.Credential)
+			h.deleteRegistryPassword(c.Request.Context(), reg.Credential)
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: fmt.Sprintf("failed to create app from template: %v", err)})
 		return
 	}
 
-	c.JSON(http.StatusCreated, gin.H{
+	resp := gin.H{
 		"id":       created.GetName(),
 		"name":     appName,
 		"template": tmpl.ID,
 		"project":  req.Project,
-	})
+	}
+	if reg != nil {
+		// Shown this once, for a CI system that pushes here from outside Vesta.
+		resp["registry"] = gin.H{
+			"host": reg.Host, "credential": reg.Credential,
+			"username": registryUsername, "password": reg.Password,
+		}
+	}
+	c.JSON(http.StatusCreated, resp)
 }
 
 func isSensitiveEnvVar(templateID, key string) bool {

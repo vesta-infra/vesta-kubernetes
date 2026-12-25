@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"kubernetes.getvesta.sh/api/internal/k8s"
@@ -22,6 +22,8 @@ import (
 // also how a running one is recognised in the update history.
 const cpanelWebhookPurpose = "cpanel-webhook"
 
+const selfUpdateOff = "self-update is turned off for this installation, so Vesta cannot run helm itself"
+
 // vestaConfigName is the singleton cluster-scoped VestaConfig the Helm chart creates.
 const vestaConfigName = "vesta"
 
@@ -30,16 +32,24 @@ const vestaConfigName = "vesta"
 func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 	ctx := c.Request.Context()
 
-	_, err := h.K8s.GetClusterResource(ctx, k8s.CRDGVR, services.ClusterIssuerCRD)
+	ready, err := h.certManagerReady(ctx)
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			c.JSON(http.StatusOK, gin.H{
-				"installed": false,
-				"namespace": h.CertProvider.Namespace(),
-			})
-			return
-		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "cannot check for cert-manager: " + err.Error()})
+		return
+	}
+	if !ready {
+		installing := h.installing(ctx, services.CertManagerPurpose)
+		out := gin.H{
+			"installed":  false,
+			"namespace":  h.CertProvider.Namespace(),
+			"version":    services.CertManagerVersion,
+			"installing": installing,
+			"canInstall": h.Updater != nil && h.Updater.SelfUpdateAvailable(ctx, ReleaseNamespace()),
+		}
+		if !installing {
+			out["lastError"] = h.installError(ctx, services.CertManagerPurpose)
+		}
+		c.JSON(http.StatusOK, out)
 		return
 	}
 
@@ -47,6 +57,10 @@ func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 	// form needs to know whether picking cPanel can work before the user fills it in.
 	cpanelGroup, _ := h.CertProvider.CPanelWebhookGroup()
 	canInstall, reason := h.canInstallCPanelWebhook(ctx)
+	lastError := ""
+	if cpanelGroup == "" {
+		lastError = h.installError(ctx, cpanelWebhookPurpose)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"installed": true,
@@ -54,9 +68,9 @@ func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 		"cpanelWebhook": gin.H{
 			"installed":  cpanelGroup != "",
 			"groupName":  cpanelGroup,
-			"installing": cpanelGroup == "" && h.cpanelWebhookInstalling(ctx),
+			"installing": cpanelGroup == "" && h.installing(ctx, cpanelWebhookPurpose),
 			// The last install attempt's failure, so the form can stop waiting and say why.
-			"lastError":  h.cpanelWebhookLastError(ctx, cpanelGroup),
+			"lastError":  lastError,
 			"canInstall": canInstall,
 			// Why the button is not offered, so the form can show the helm command instead.
 			"cannotInstallReason": reason,
@@ -69,7 +83,7 @@ func (h *Handler) GetCertManagerStatus(c *gin.Context) {
 // selfUpdate provides and a version that names a published chart.
 func (h *Handler) canInstallCPanelWebhook(ctx context.Context) (bool, string) {
 	if h.Updater == nil || !h.Updater.SelfUpdateAvailable(ctx, ReleaseNamespace()) {
-		return false, "self-update is turned off for this installation, so Vesta cannot run helm itself"
+		return false, selfUpdateOff
 	}
 	if !semverPattern.MatchString(version.Version) {
 		return false, "this is a development build (" + version.Version + "), which has no published chart to re-apply"
@@ -77,19 +91,19 @@ func (h *Handler) canInstallCPanelWebhook(ctx context.Context) (bool, string) {
 	return true, ""
 }
 
-// cpanelWebhookInstalling reports whether the install Job is still running.
-func (h *Handler) cpanelWebhookInstalling(ctx context.Context) bool {
+// installing reports whether the Job installing something is still running.
+func (h *Handler) installing(ctx context.Context, purpose string) bool {
 	if h.DB == nil {
 		return false
 	}
 	running, err := h.DB.RunningUpdate(ctx)
-	return err == nil && running != nil && strings.HasPrefix(running.JobName, "vesta-"+cpanelWebhookPurpose+"-")
+	return err == nil && running != nil && strings.HasPrefix(running.JobName, "vesta-"+purpose+"-")
 }
 
-// cpanelWebhookLastError returns why the most recent install Job failed, or "" if it did
-// not, has not run, or the webhook is running anyway.
-func (h *Handler) cpanelWebhookLastError(ctx context.Context, group string) string {
-	if h.DB == nil || group != "" {
+// installError returns why the most recent attempt to install something failed, or "" if it
+// did not or was never tried.
+func (h *Handler) installError(ctx context.Context, purpose string) string {
+	if h.DB == nil {
 		return ""
 	}
 	history, err := h.DB.ListUpdateHistory(ctx, 10)
@@ -97,18 +111,85 @@ func (h *Handler) cpanelWebhookLastError(ctx context.Context, group string) stri
 		return ""
 	}
 	for _, r := range history {
-		if !strings.HasPrefix(r.JobName, "vesta-"+cpanelWebhookPurpose+"-") {
+		if !strings.HasPrefix(r.JobName, "vesta-"+purpose+"-") {
 			continue
 		}
 		if r.Status == "failed" {
 			if r.Message == "" {
-				return "the install job failed; its log is under Settings → Updates"
+				return "the install job failed; its log is under Settings → System"
 			}
 			return r.Message
 		}
 		return ""
 	}
 	return ""
+}
+
+// certManagerReady reports whether cert-manager is usable. Its CRDs are the sign that it is
+// there, except after an install from here that failed or is not finished: those leave the
+// CRDs behind with nothing running.
+func (h *Handler) certManagerReady(ctx context.Context) (bool, error) {
+	_, err := h.K8s.GetClusterResource(ctx, k8s.CRDGVR, services.ClusterIssuerCRD)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if h.installing(ctx, services.CertManagerPurpose) {
+		return false, nil
+	}
+	if h.installError(ctx, services.CertManagerPurpose) == "" {
+		return true, nil
+	}
+	deployments, err := h.K8s.Clientset.AppsV1().Deployments(h.CertProvider.Namespace()).List(ctx,
+		metav1.ListOptions{LabelSelector: "app.kubernetes.io/instance=cert-manager"})
+	if err != nil {
+		return false, err
+	}
+	for _, d := range deployments.Items {
+		if d.Status.AvailableReplicas == 0 {
+			return false, nil
+		}
+	}
+	return len(deployments.Items) > 0, nil
+}
+
+// InstallCertManager installs cert-manager, for a cluster that does not have it.
+func (h *Handler) InstallCertManager(c *gin.Context) {
+	ctx := c.Request.Context()
+	ready, err := h.certManagerReady(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "cannot check for cert-manager: " + err.Error()})
+		return
+	}
+	if ready {
+		c.JSON(http.StatusOK, gin.H{"status": "installed"})
+		return
+	}
+	if h.Updater == nil || !h.Updater.SelfUpdateAvailable(ctx, ReleaseNamespace()) {
+		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: selfUpdateOff})
+		return
+	}
+
+	// Runs helm with the upgrader's cluster-wide rights, the same as an upgrade, so it
+	// costs the same fresh proof of identity.
+	userID := c.GetString("userId")
+	if !h.requireReauth(c, userID) {
+		return
+	}
+	jobName, err := h.Updater.InstallCertManager(ctx, ReleaseNamespace(), h.CertProvider.Namespace(), userID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "already running") {
+			status = http.StatusConflict
+		}
+		c.JSON(status, models.ErrorResponse{Code: status, Message: err.Error()})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"status": "started", "job": jobName})
+	h.auditLog(c, "ssl_cert_manager_install", "system", jobName, "cert-manager", "", "",
+		map[string]interface{}{"version": services.CertManagerVersion, "job": jobName})
 }
 
 // InstallCPanelWebhook turns on certManager.cpanelWebhook by re-running helm at the
@@ -221,10 +302,11 @@ func (h *Handler) ListSSLProviders(c *gin.Context) {
 		providers = append(providers, services.ProviderFromIssuer(&list.Items[i], defaultIssuer))
 	}
 	sort.Slice(providers, func(i, j int) bool { return providers[i].Name < providers[j].Name })
+	ready, err := h.certManagerReady(ctx)
 
 	c.JSON(http.StatusOK, gin.H{
 		"providers":            providers,
-		"certManagerInstalled": true,
+		"certManagerInstalled": err != nil || ready,
 		"default":              defaultIssuer,
 	})
 }
@@ -412,30 +494,8 @@ func (h *Handler) SetDefaultSSLProvider(c *gin.Context) {
 		}
 	}
 
-	// The resolver reads configList.Items[0] with no ordering, so a second VestaConfig
-	// makes "the default" ambiguous. Refuse rather than write to one of them at random.
-	list, err := h.K8s.ListResources(ctx, k8s.VestaConfigGVR, "", "")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
-		return
-	}
-	if len(list.Items) > 1 {
-		c.JSON(http.StatusConflict, models.ErrorResponse{
-			Code:    409,
-			Message: "more than one VestaConfig exists; the operator reads an arbitrary one, so the default cannot be set safely",
-		})
-		return
-	}
-	if len(list.Items) == 0 {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "no VestaConfig found; install the Helm chart first"})
-		return
-	}
-
-	patch, _ := json.Marshal(map[string]interface{}{
-		"spec": map[string]interface{}{"clusterIssuer": req.Name},
-	})
-	if _, err := h.K8s.PatchClusterResource(ctx, k8s.VestaConfigGVR, list.Items[0].GetName(), patch); err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	if err := h.patchVestaConfig(ctx, map[string]interface{}{"clusterIssuer": req.Name}, "clusterIssuer"); err != nil {
+		respondConfigError(c, err)
 		return
 	}
 

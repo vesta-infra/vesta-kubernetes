@@ -91,12 +91,14 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
       <div className="space-y-1.5 mb-3">
         {attached.map((name, i) => {
           const meta = all.find(m => m.name === name)
+          const notice = current?.notices?.[name]
           return (
-            <div key={name} className="flex items-center gap-2 bg-surface-hover rounded px-2.5 py-1.5">
+            <div key={name}>
+            <div className="flex items-center gap-2 bg-surface-hover rounded px-2.5 py-1.5">
               <span className="text-[10px] text-text-tertiary w-4">{i + 1}</span>
               <span className="font-mono text-xs flex-1">{name}</span>
-              {meta && !meta.ready && meta.reason && (
-                <span className="text-[10px] text-status-failed" title={meta.reason}>not active</span>
+              {(notice ? !notice.active : meta && !meta.ready && meta.reason) && (
+                <span className="text-[10px] text-status-failed" title={notice?.message ?? meta?.reason}>not active</span>
               )}
               {canEdit && (
                 <>
@@ -109,6 +111,10 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
                     className="text-xs text-text-tertiary hover:text-status-failed px-1">&times;</button>
                 </>
               )}
+            </div>
+            {notice && (
+              <p className={`text-[11px] px-2.5 pt-1 ${notice.active ? 'text-text-secondary' : 'text-status-failed'}`}>{notice.message}</p>
+            )}
             </div>
           )
         })}

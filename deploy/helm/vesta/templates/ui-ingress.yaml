@@ -1,4 +1,25 @@
 {{- if and (eq (include "vesta.enabled" (dict "Values" .Values "section" "ui" "default" true)) "true") .Values.ui.ingress.enabled }}
+{{- /*
+A hostname set in the UI is kept. Vesta marks the Ingress when it changes one, and from then
+on the hostname, certificate and class in the cluster are rendered instead of .Values. To go
+back to .Values, remove the annotation.
+*/}}
+{{- $host := .Values.ui.ingress.host }}
+{{- $tls := .Values.ui.ingress.tls }}
+{{- $issuer := .Values.ui.ingress.clusterIssuer }}
+{{- $class := default .Values.config.ingressClassName .Values.ui.ingress.ingressClassName }}
+{{- $secret := printf "%s-ui-tls" (include "vesta.fullname" .) }}
+{{- $live := lookup "networking.k8s.io/v1" "Ingress" .Release.Namespace (printf "%s-ui" (include "vesta.fullname" .)) | default dict }}
+{{- $kept := dig "metadata" "annotations" "kubernetes.getvesta.sh/set-in-ui" "" $live }}
+{{- if $kept }}
+{{- $host = (first $live.spec.rules).host }}
+{{- $tls = not (empty $live.spec.tls) }}
+{{- $issuer = dig "metadata" "annotations" "cert-manager.io/cluster-issuer" "" $live }}
+{{- $class = $live.spec.ingressClassName }}
+{{- if $tls }}
+{{- $secret = (first $live.spec.tls).secretName }}
+{{- end }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -8,24 +29,26 @@ metadata:
     {{- include "vesta.labels" . | nindent 4 }}
     app.kubernetes.io/component: ui
   annotations:
-    {{- if .Values.ui.ingress.clusterIssuer }}
-    cert-manager.io/cluster-issuer: {{ .Values.ui.ingress.clusterIssuer }}
+    {{- if $issuer }}
+    cert-manager.io/cluster-issuer: {{ $issuer }}
     {{- end }}
-    {{- with .Values.ui.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
+    {{- if $kept }}
+    kubernetes.getvesta.sh/set-in-ui: {{ $kept | quote }}
     {{- end }}
+    {{- /* NGINX refuses uploads over 1 MB by default, and a backup can be larger. */}}
+    {{- toYaml (merge (dict) (default dict .Values.ui.ingress.annotations) (dict "nginx.ingress.kubernetes.io/proxy-body-size" "64m")) | nindent 4 }}
 spec:
-  {{- with (default .Values.config.ingressClassName .Values.ui.ingress.ingressClassName) }}
+  {{- with $class }}
   ingressClassName: {{ . }}
   {{- end }}
-  {{- if .Values.ui.ingress.tls }}
+  {{- if $tls }}
   tls:
     - hosts:
-        - {{ .Values.ui.ingress.host }}
-      secretName: {{ include "vesta.fullname" . }}-ui-tls
+        - {{ $host }}
+      secretName: {{ $secret }}
   {{- end }}
   rules:
-    - host: {{ .Values.ui.ingress.host }}
+    - host: {{ $host }}
       http:
         paths:
           - path: /

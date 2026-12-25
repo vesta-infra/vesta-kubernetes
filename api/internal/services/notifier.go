@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/smtp"
 	"strings"
 	"time"
 
@@ -30,6 +29,15 @@ const (
 	EventAppScaled       EventType = "app.scaled"
 	EventAppCreated      EventType = "app.created"
 	EventAppDeleted      EventType = "app.deleted"
+	EventAlertFired      EventType = "alert.fired"
+	EventAlertResolved   EventType = "alert.resolved"
+
+	EventAppUnhealthy         EventType = "app.unhealthy"
+	EventAppRecovered         EventType = "app.recovered"
+	EventCertificateExpiring  EventType = "certificate.expiring"
+	EventCertificateFailed    EventType = "certificate.failed"
+	EventCertificateRecovered EventType = "certificate.recovered"
+	EventConfigSyncFailed     EventType = "config.sync_failed"
 )
 
 type NotificationEvent struct {
@@ -47,7 +55,12 @@ type NotificationEvent struct {
 type Notifier struct {
 	db     *db.DB
 	client *http.Client
+	// instance is the mail server for Vesta's own mail; nil falls back to project channels.
+	instance *InstanceEmail
 }
+
+// SetInstanceEmail wires in the instance's mail settings.
+func (n *Notifier) SetInstanceEmail(e *InstanceEmail) { n.instance = e }
 
 func NewNotifier(database *db.DB) *Notifier {
 	return &Notifier{
@@ -130,6 +143,10 @@ func (n *Notifier) dispatch(ch db.NotificationChannel, event NotificationEvent) 
 	}
 }
 
+func isBadNews(t EventType) bool {
+	return t == EventAlertFired || t == EventAppUnhealthy || t == EventCertificateExpiring || strings.Contains(string(t), "failed")
+}
+
 // --- Slack ---
 
 type slackConfig struct {
@@ -146,7 +163,7 @@ func (n *Notifier) sendSlack(ch db.NotificationChannel, event NotificationEvent)
 	}
 
 	color := "#36a64f" // green
-	if strings.Contains(string(event.Type), "failed") {
+	if isBadNews(event.Type) {
 		color = "#dc3545"
 	} else if strings.Contains(string(event.Type), "deleted") {
 		color = "#6c757d"
@@ -200,7 +217,7 @@ func (n *Notifier) sendDiscord(ch db.NotificationChannel, event NotificationEven
 	}
 
 	color := 0x36a64f
-	if strings.Contains(string(event.Type), "failed") {
+	if isBadNews(event.Type) {
 		color = 0xdc3545
 	} else if strings.Contains(string(event.Type), "deleted") {
 		color = 0x6c757d
@@ -374,32 +391,66 @@ func (n *Notifier) sendEmail(ch db.NotificationChannel, event NotificationEvent)
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
 		cfg.From, strings.Join(cfg.To, ", "), subject, body)
 
-	addr := fmt.Sprintf("%s:%s", cfg.SMTPHost, cfg.SMTPPort)
-	var auth smtp.Auth
-	if cfg.Username != "" {
-		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
-	}
-
-	return smtp.SendMail(addr, auth, cfg.From, cfg.To, []byte(msg))
+	return sendMail(cfg, cfg.To, []byte(msg))
 }
 
-// SendPasswordResetEmail sends a reset email using the SMTP config from any email notification channel.
-func (n *Notifier) SendPasswordResetEmail(toEmail, resetToken string) error {
+// systemEmail returns the mail server for Vesta's own mail: the instance's settings, or
+// failing those the first project email channel, which is all there was before the instance
+// had settings of its own. Nil means neither exists.
+//
+// Settings that are saved but unusable are an error, not a reason to fall back: quietly
+// sending from another address would hide the problem from whoever saved them.
+func (n *Notifier) systemEmail(ctx context.Context) (*emailConfig, error) {
+	if n.instance != nil {
+		if cfg, err := n.instance.config(ctx); err != nil || cfg != nil {
+			return cfg, err
+		}
+	}
 	ch, err := n.db.GetAnyEmailChannel()
 	if err != nil {
-		return fmt.Errorf("failed to look up email channel: %w", err)
+		return nil, fmt.Errorf("failed to look up email channel: %w", err)
 	}
 	if ch == nil {
-		return fmt.Errorf("no email notification channel configured")
+		return nil, nil
 	}
-
 	var cfg emailConfig
 	if err := json.Unmarshal(ch.Config, &cfg); err != nil {
-		return fmt.Errorf("invalid email config: %w", err)
+		return nil, fmt.Errorf("invalid email config: %w", err)
 	}
 	if cfg.SMTPHost == "" {
-		return fmt.Errorf("email channel SMTP host is empty")
+		return nil, fmt.Errorf("email channel SMTP host is empty")
 	}
+	return &cfg, nil
+}
+
+// SendInstanceTestEmail sends a test through the instance's own settings only, so a pass
+// never comes from a project channel standing in for them.
+func (n *Notifier) SendInstanceTestEmail(toEmail string) error {
+	if n.instance == nil {
+		return fmt.Errorf("instance email is not configured")
+	}
+	cfg, err := n.instance.config(context.Background())
+	if err != nil {
+		return err
+	}
+	if cfg == nil {
+		return fmt.Errorf("save the email settings first")
+	}
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: [Vesta] Test email\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+		cfg.From, toEmail, "This is a test from Vesta. Password resets and invites will be sent from this address.\r\n")
+	return sendMail(*cfg, []string{toEmail}, []byte(msg))
+}
+
+// SendPasswordResetEmail emails a reset code.
+func (n *Notifier) SendPasswordResetEmail(toEmail, resetToken string) error {
+	found, err := n.systemEmail(context.Background())
+	if err != nil {
+		return err
+	}
+	if found == nil {
+		return fmt.Errorf("no email settings configured")
+	}
+	cfg := *found
 
 	subject := "[Vesta] Password Reset"
 	body := fmt.Sprintf(
@@ -413,30 +464,17 @@ func (n *Notifier) SendPasswordResetEmail(toEmail, resetToken string) error {
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
 		cfg.From, toEmail, subject, body)
 
-	addr := fmt.Sprintf("%s:%s", cfg.SMTPHost, cfg.SMTPPort)
-	var auth smtp.Auth
-	if cfg.Username != "" {
-		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
-	}
-
-	return smtp.SendMail(addr, auth, cfg.From, []string{toEmail}, []byte(msg))
+	return sendMail(cfg, []string{toEmail}, []byte(msg))
 }
 
 // SendInviteEmail sends a welcome/invite email to a newly created user.
-// It silently returns nil if no email channel is configured.
+// It silently returns nil if no email is configured.
 func (n *Notifier) SendInviteEmail(toEmail, username, role, loginURL string) error {
-	ch, err := n.db.GetAnyEmailChannel()
-	if err != nil || ch == nil {
-		return nil // no email channel — skip silently
+	found, err := n.systemEmail(context.Background())
+	if err != nil || found == nil {
+		return err
 	}
-
-	var cfg emailConfig
-	if err := json.Unmarshal(ch.Config, &cfg); err != nil {
-		return fmt.Errorf("invalid email config: %w", err)
-	}
-	if cfg.SMTPHost == "" {
-		return nil
-	}
+	cfg := *found
 
 	subject := "[Vesta] You've been invited"
 
@@ -539,13 +577,7 @@ func (n *Notifier) SendInviteEmail(toEmail, username, role, loginURL string) err
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
 		cfg.From, toEmail, subject, body)
 
-	addr := fmt.Sprintf("%s:%s", cfg.SMTPHost, cfg.SMTPPort)
-	var auth smtp.Auth
-	if cfg.Username != "" {
-		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.SMTPHost)
-	}
-
-	return smtp.SendMail(addr, auth, cfg.From, []string{toEmail}, []byte(msg))
+	return sendMail(cfg, []string{toEmail}, []byte(msg))
 }
 
 // --- Helpers ---

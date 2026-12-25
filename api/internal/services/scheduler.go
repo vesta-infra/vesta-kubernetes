@@ -34,6 +34,10 @@ func (w *ScheduledDeploymentWorker) Start(ctx context.Context) {
 }
 
 func (w *ScheduledDeploymentWorker) processPending() {
+	// What is due during a move is run by the process that starts on the new database.
+	if m, err := w.DB.GetMove(context.Background()); err == nil && m.Running() {
+		return
+	}
 	items, err := w.DB.GetPendingScheduledDeployments(context.Background())
 	if err != nil {
 		log.Printf("[scheduler] Error fetching pending deployments: %v", err)

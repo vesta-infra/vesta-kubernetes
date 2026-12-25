@@ -144,17 +144,11 @@ func newWebAuthn(c *gin.Context) (*webauthn.WebAuthn, mfa.RelyingParty, error) {
 // allowedWebAuthnOrigins reuses the origin allowlist the WebSocket layer already reads,
 // so an operator configures trusted browser origins in exactly one place.
 func allowedWebAuthnOrigins() []string {
-	raw := strings.TrimSpace(os.Getenv("VESTA_ALLOWED_ORIGINS"))
-	if raw == "" {
-		return nil
+	settings, _ := network.get()
+	if len(settings.AllowedOrigins) == 0 {
+		return nil // any
 	}
-	var out []string
-	for _, o := range strings.Split(raw, ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			out = append(out, o)
-		}
-	}
-	return out
+	return withPublicURL(settings)
 }
 
 // replayBody lets the library's request-based finish helpers read a body this handler has

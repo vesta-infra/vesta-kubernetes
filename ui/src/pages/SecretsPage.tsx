@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, type RegistryTestResult } from '../lib/api'
+import { api, type ExternalSource, type RegistryTestResult } from '../lib/api'
 import { useUserRole, useIsProjectOwner } from '../lib/useRole'
 import { parseEnvContent, secretKeyError, truncateSecretKey } from '../lib/secretKeys'
 import CopyEnvButton from '../components/CopyEnvButton'
+import RegistryCredentialForm from '../components/RegistryCredentialForm'
+import { ExternalSecretStatus, ExternalSourceFields } from '../components/ExternalSecret'
 import RevealableInput from '../components/RevealableInput'
 import { PageHeader, Spinner, TabBar } from '../components/ui'
 
@@ -17,7 +19,7 @@ export default function SecretsPage() {
   const [activeTab, setActiveTab] = useState<'app' | 'registry' | 'shared'>('registry')
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.deleteSecret(id),
+    mutationFn: (s: { id: string; namespace: string }) => api.deleteSecret(s.id, s.namespace),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['secrets'] }),
   })
 
@@ -83,7 +85,7 @@ export default function SecretsPage() {
           <h3 className="section-title mb-3">{groupKey}</h3>
           <div className="space-y-2">
             {secrets.map((s: any) => (
-              <SecretItem key={s.id} secret={s} isAdmin={isAdmin} onDelete={(id) => deleteMutation.mutate(id)} />
+              <SecretItem key={`${s.namespace}/${s.id}`} secret={s} isAdmin={isAdmin} onDelete={() => deleteMutation.mutate(s)} />
             ))}
           </div>
         </section>
@@ -92,7 +94,7 @@ export default function SecretsPage() {
       {!isLoading && (data?.items?.length ?? 0) > 0 && Object.keys(grouped).length === 0 && (
         <div className="space-y-2">
           {data?.items?.map((s: any) => (
-            <SecretItem key={s.id} secret={s} isAdmin={isAdmin} onDelete={(id) => deleteMutation.mutate(id)} />
+            <SecretItem key={`${s.namespace}/${s.id}`} secret={s} isAdmin={isAdmin} onDelete={() => deleteMutation.mutate(s)} />
           ))}
         </div>
       )}
@@ -102,7 +104,7 @@ export default function SecretsPage() {
   )
 }
 
-function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: boolean; onDelete: (id: string) => void }) {
+function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: boolean; onDelete: () => void }) {
   const [revealed, setRevealed] = useState<Record<string, string> | null>(null)
   const [loading, setLoading] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -119,7 +121,7 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
     setConfirmOpen(false)
     setLoading(true)
     try {
-      const res = await api.revealSecretValues(s.id)
+      const res = await api.revealSecretValues(s.id, s.namespace)
       setRevealed(res.values)
     } catch {
       setRevealed(null)
@@ -177,7 +179,7 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
             </button>
           )}
           <button
-            onClick={() => onDelete(s.id)}
+            onClick={onDelete}
             className="text-xs text-text-tertiary hover:text-status-failed transition-colors opacity-0 group-hover:opacity-100"
           >
             Delete
@@ -235,6 +237,10 @@ function SecretItem({ secret: s, isAdmin, onDelete }: { secret: any; isAdmin: bo
   )
 }
 
+/** Values from a secret store arrive a moment after they are asked for. */
+const pollWhileReading = (q: { state: { data?: { items: any[] } } }) =>
+  q.state.data?.items.some((s) => s.sync?.some((e: any) => e.pending)) ? 1500 : false
+
 function SharedSecretsSection() {
   const queryClient = useQueryClient()
   const role = useUserRole()
@@ -245,6 +251,7 @@ function SharedSecretsSection() {
   const [name, setName] = useState('')
   const [keys, setKeys] = useState([{ key: '', value: '' }])
   const [createProject, setCreateProject] = useState('')
+  const [external, setExternal] = useState<ExternalSource | null>(null)
 
   const projectList: string[] = (projects?.items || []).map((p: any) => p.name)
   const isAllMode = selectedProject === '__all__'
@@ -265,12 +272,14 @@ function SharedSecretsSection() {
       return { items: results.flat() }
     },
     enabled: isAllMode && projectList.length > 0,
+    refetchInterval: pollWhileReading,
   })
 
   const singleProjectQuery = useQuery({
     queryKey: ['sharedSecrets', projectId],
     queryFn: () => api.listSharedSecrets(projectId),
     enabled: !isAllMode && !!projectId,
+    refetchInterval: pollWhileReading,
   })
 
   const data = isAllMode ? allProjectQueries.data : singleProjectQuery.data
@@ -281,6 +290,7 @@ function SharedSecretsSection() {
 
   const createMutation = useMutation({
     mutationFn: () => {
+      if (external) return api.createSharedSecret(effectiveCreateProject, { name, external })
       const secretData: Record<string, string> = {}
       keys.forEach(kv => { if (kv.key) secretData[kv.key] = kv.value })
       return api.createSharedSecret(effectiveCreateProject, { name, data: secretData })
@@ -290,6 +300,7 @@ function SharedSecretsSection() {
       setShowCreate(false)
       setName('')
       setKeys([{ key: '', value: '' }])
+      setExternal(null)
     },
   })
 
@@ -339,7 +350,7 @@ function SharedSecretsSection() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="label">Project</label>
-              <select value={effectiveCreateProject} onChange={(e) => setCreateProject(e.target.value)} className="input-field" required>
+              <select value={effectiveCreateProject} onChange={(e) => { setCreateProject(e.target.value); if (external) setExternal({ ...external, store: '' }) }} className="input-field" required>
                 {projectList.map((p: string) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
@@ -351,7 +362,17 @@ function SharedSecretsSection() {
               <p className="text-[11px] text-text-tertiary mt-1">Apps will reference this name when binding</p>
             </div>
           </div>
-          <div>
+          <fieldset className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-text-secondary">
+            <legend className="label">Values</legend>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="secret-source" checked={!external} onChange={() => setExternal(null)} />Enter them here
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="radio" name="secret-source" checked={!!external} onChange={() => setExternal({ store: '', path: '' })} />Read them from a secret store
+            </label>
+          </fieldset>
+          {external && <ExternalSourceFields projectId={effectiveCreateProject} value={external} onChange={setExternal} />}
+          {!external && <div>
             <label className="label mb-2">Key-Value Pairs</label>
             <div className="space-y-2">
               {keys.map((kv, i) => (
@@ -380,9 +401,9 @@ function SharedSecretsSection() {
             <button type="button" onClick={() => setKeys([...keys, { key: '', value: '' }])} className="text-xs text-text-primary hover:underline underline-offset-4 transition-colors mt-2 font-mono">
               + Add key
             </button>
-          </div>
+          </div>}
           <div className="flex gap-3 pt-1">
-            <button type="submit" disabled={!name || !keys.some(k => k.key) || createMutation.isPending} className="btn-primary">
+            <button type="submit" disabled={!name || (external ? !external.store || !external.path : !keys.some(k => k.key)) || createMutation.isPending} className="btn-primary">
               {createMutation.isPending ? 'Creating...' : 'Create'}
             </button>
             <button type="button" onClick={() => setShowCreate(false)} className="btn-ghost">Cancel</button>
@@ -428,6 +449,8 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
   const [editMode, setEditMode] = useState(false)
   const [editKeys, setEditKeys] = useState<{ key: string; value: string; isNew?: boolean }[]>([])
   const [deletedKeys, setDeletedKeys] = useState<string[]>([])
+  const [editExternal, setEditExternal] = useState<ExternalSource | null>(null)
+  const [revealEnv, setRevealEnv] = useState('')
   const isProjectOwner = useIsProjectOwner(projectId)
   const canReveal = isAdmin || isProjectOwner
 
@@ -440,7 +463,7 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
   const handleReveal = async () => {
     setRevealLoading(true)
     try {
-      const res = await api.revealSharedSecret(projectId, s.name)
+      const res = await api.revealSharedSecret(projectId, s.name, s.external ? (revealEnv || s.environments?.[0]) : undefined)
       setRevealed(res.values)
     } catch {
       setRevealed(null)
@@ -450,13 +473,14 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
   }
 
   const updateMutation = useMutation({
-    mutationFn: async (payload: { data?: Record<string, string>; deleteKeys?: string[] }) => {
+    mutationFn: async (payload: { data?: Record<string, string>; deleteKeys?: string[]; external?: ExternalSource }) => {
       const result = await api.updateSharedSecret(projectId, s.name, payload)
       await queryClient.invalidateQueries({ queryKey: ['sharedSecrets'] })
       return result
     },
     onSuccess: () => {
       setEditMode(false)
+      setEditExternal(null)
       setEditKeys([])
       setDeletedKeys([])
       setRevealed(null)
@@ -505,6 +529,11 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {canReveal && s.external && s.environments?.length > 1 && s.keys?.length > 0 && !revealed && !editMode && (
+            <select aria-label="Environment to reveal" value={revealEnv} onChange={(e) => setRevealEnv(e.target.value)} className="input-field text-xs py-1 opacity-0 group-hover:opacity-100 focus:opacity-100">
+              {s.environments.map((env: string, i: number) => <option key={env} value={i === 0 ? '' : env}>{env}</option>)}
+            </select>
+          )}
           {canReveal && s.keys?.length > 0 && !revealed && !editMode && (
             <button
               onClick={handleReveal}
@@ -522,9 +551,10 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
               Hide
             </button>
           )}
-          {s.keys?.length > 0 && !editMode && (
+          {(s.external || s.keys?.length > 0) && !editMode && !editExternal && (
             <button
               onClick={() => {
+                if (s.external) { setEditExternal(s.external); setRevealed(null); return }
                 setEditMode(true)
                 setEditKeys((s.keys || []).map((k: string) => ({ key: k, value: '' })))
                 setDeletedKeys([])
@@ -564,6 +594,18 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
             ))}
           </div>
         </div>
+      )}
+
+      {s.external && !editExternal && <ExternalSecretStatus projectId={projectId} name={s.name} external={s.external} sync={s.sync || []} />}
+      {editExternal && (
+        <form onSubmit={(e) => { e.preventDefault(); updateMutation.mutate({ external: editExternal }) }} className="mt-3 border-t border-border pt-3 space-y-4">
+          <ExternalSourceFields projectId={projectId} value={editExternal} onChange={setEditExternal} />
+          <div className="flex gap-3">
+            <button type="submit" disabled={updateMutation.isPending || !editExternal.store || !editExternal.path} className="btn-primary text-xs">{updateMutation.isPending ? 'Saving...' : 'Update'}</button>
+            <button type="button" onClick={() => setEditExternal(null)} className="btn-ghost text-xs">Cancel</button>
+          </div>
+          {updateMutation.isError && <p role="alert" className="text-status-failed text-xs">{(updateMutation.error as Error).message}</p>}
+        </form>
       )}
 
       {editMode && (
@@ -633,63 +675,10 @@ function SharedSecretItem({ secret: s, projectId, isAdmin, onDelete, showProject
   )
 }
 
-// A private Amazon ECR registry host: <account>.dkr.ecr[-fips].<region>.amazonaws.com[.cn].
-// Mirrors registry.ECRRegion in the API.
-const ECR_HOST = /^\d{12}\.dkr\.ecr(-fips)?\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/i
-
-function isECRHost(registry: string): boolean {
-  const host = registry.trim().replace(/^https?:\/\//i, '').split('/')[0].replace(/:443$/, '')
-  return ECR_HOST.test(host)
-}
-
 function RegistrySecretsSection() {
   const queryClient = useQueryClient()
   const { data, isLoading } = useQuery({ queryKey: ['registrySecrets'], queryFn: () => api.listRegistrySecrets() })
-  // Only needed to populate the project picker when a credential is scoped to one.
-  const { data: projects } = useQuery({ queryKey: ['projects'], queryFn: () => api.listProjects() })
-  const isAdmin = useUserRole() === 'admin'
   const [showCreate, setShowCreate] = useState(false)
-  const [name, setName] = useState('')
-  const [registry, setRegistry] = useState('https://index.docker.io/v1/')
-  const [flavor, setFlavor] = useState('')
-  // A non-admin may only create project-scoped credentials, so the form starts there
-  // rather than on an instance default they are not allowed to take.
-  const [scope, setScope] = useState('')
-  const [scopeProject, setScopeProject] = useState('')
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const isECR = flavor === 'ecr'
-
-  // An ECR host has no usable registry password, so the type that stores an access key is
-  // picked for it. Only while the type is still on "Detect": a choice made by hand stands.
-  const onRegistryChange = (value: string) => {
-    setRegistry(value)
-    if (flavor === '' && isECRHost(value)) setFlavor('ecr')
-  }
-
-  // Derived rather than seeded into state: useUserRole resolves from the session, and a
-  // useState initialiser that ran before it did would leave a non-admin on a scope the
-  // server refuses, with no later correction.
-  const effectiveScope = isAdmin ? scope : 'project'
-  const createMutation = useMutation({
-    mutationFn: () => api.createRegistrySecret({
-      name, registry, username, password,
-      flavor: flavor || undefined,
-      // Omitted, the instance default applies. Sending the project only when the credential
-      // is actually project-scoped keeps a stale selection from leaking into a global one.
-      scope: (effectiveScope || undefined) as 'global' | 'project' | undefined,
-      project: effectiveScope === 'project' ? scopeProject : undefined,
-    }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['registrySecrets'] })
-      setShowCreate(false)
-      setName('')
-      setRegistry('https://index.docker.io/v1/')
-      setFlavor('')
-      setUsername('')
-      setPassword('')
-    },
-  })
 
   const deleteMutation = useMutation({
     mutationFn: (n: string) => api.deleteRegistrySecret(n),
@@ -718,124 +707,10 @@ function RegistrySecretsSection() {
       </div>
 
       {showCreate && (
-        <form onSubmit={(e) => { e.preventDefault(); createMutation.mutate() }} className="card p-5 space-y-4">
+        <div className="card p-5 space-y-4">
           <h3 className="section-title">Add Registry Credential</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="label">Name</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} className="input-field" placeholder="ghcr-creds" required />
-            </div>
-            <div>
-              <label className="label">Registry URL</label>
-              <input value={registry} onChange={(e) => onRegistryChange(e.target.value)} className="input-field font-mono text-xs" placeholder="https://index.docker.io/v1/" required />
-              <p className="text-[11px] text-text-tertiary mt-1">
-                Stored as the host your images are pulled from. A scheme, a :443 or a trailing
-                path are removed, so this matches what the cluster looks for.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="label">Type</label>
-              <select value={flavor} onChange={(e) => setFlavor(e.target.value)} className="input-field text-xs">
-                <option value="">Detect automatically</option>
-                <option value="generic-v2">Docker Registry v2 (Harbor, Distribution, …)</option>
-                <option value="harbor">Harbor</option>
-                <option value="dockerhub">Docker Hub</option>
-                <option value="ghcr">GitHub Container Registry</option>
-                <option value="swr">Huawei Cloud SWR</option>
-                <option value="ecr">Amazon ECR</option>
-              </select>
-              <p className="text-[11px] text-text-tertiary mt-1">
-                {isECR
-                  ? 'Stores an IAM access key. Vesta exchanges it for a registry login and renews the login every 6 hours.'
-                  : 'Only affects listing repositories. Set it if the guess from the hostname is wrong.'}
-              </p>
-            </div>
-            {isECR && (
-              <div className="text-[11px] text-text-tertiary leading-relaxed sm:pt-6">
-                <p>
-                  Registry URL: <span className="font-mono text-text-secondary">&lt;account-id&gt;.dkr.ecr.&lt;region&gt;.amazonaws.com</span>
-                </p>
-                <p className="mt-1">
-                  The key needs <span className="font-mono text-text-secondary">ecr:GetAuthorizationToken</span>,{' '}
-                  <span className="font-mono text-text-secondary">BatchGetImage</span>,{' '}
-                  <span className="font-mono text-text-secondary">GetDownloadUrlForLayer</span>,{' '}
-                  <span className="font-mono text-text-secondary">DescribeRepositories</span> and{' '}
-                  <span className="font-mono text-text-secondary">ListImages</span>, plus push permissions if Vesta builds push here.
-                  Use an IAM user's key (AKIA…), not temporary credentials.
-                </p>
-              </div>
-            )}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="label">Scope</label>
-              <select value={effectiveScope} onChange={(e) => setScope(e.target.value)} className="input-field text-xs">
-                {/*
-                  A global credential is usable by everyone who can reach this page, so
-                  creating one is an instance-wide act and the server allows it only for
-                  admins. Offering the option to someone who cannot use it would produce a
-                  403 after they had filled in the whole form.
-                */}
-                {isAdmin && <option value="">Instance default</option>}
-                {isAdmin && <option value="global">Global — usable across the instance</option>}
-                <option value="project">Project — private to one project</option>
-              </select>
-              <p className="text-[11px] text-text-tertiary mt-1">
-                {isAdmin
-                  ? "A global credential can be listed and used by anyone who can reach this page. Scoping it to a project limits that to the project's members."
-                  : 'Credentials you create belong to one project. Only an administrator can add one that works across the whole instance.'}
-              </p>
-            </div>
-            {effectiveScope === 'project' && (
-              <div>
-                <label className="label">Project</label>
-                <select
-                  value={scopeProject}
-                  onChange={(e) => setScopeProject(e.target.value)}
-                  className="input-field text-xs"
-                  required
-                >
-                  <option value="">Select a project...</option>
-                  {(projects?.items || []).map((p: any) => (
-                    <option key={p.name || p.id} value={p.name || p.id}>{p.displayName || p.name}</option>
-                  ))}
-                </select>
-                <p className="text-[11px] text-text-tertiary mt-1">
-                  You need permission to add secrets to whichever project you pick.
-                </p>
-              </div>
-            )}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="label">{isECR ? 'Access key ID' : 'Username'}</label>
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                className={`input-field${isECR ? ' font-mono text-xs' : ''}`}
-                placeholder={isECR ? 'AKIA…' : 'username'}
-                autoComplete="off"
-                spellCheck={false}
-                required
-              />
-            </div>
-            <div>
-              <label className="label">{isECR ? 'Secret access key' : 'Password / Token'}</label>
-              <RevealableInput type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="input-field" placeholder="••••••••" autoComplete="off" required />
-            </div>
-          </div>
-          <div className="flex gap-3 pt-1">
-            <button type="submit" disabled={createMutation.isPending} className="btn-primary">
-              {createMutation.isPending ? 'Creating...' : 'Create'}
-            </button>
-            <button type="button" onClick={() => setShowCreate(false)} className="btn-ghost">Cancel</button>
-          </div>
-          {createMutation.isError && (
-            <p className="text-status-failed text-xs">{(createMutation.error as Error).message}</p>
-          )}
-        </form>
+          <RegistryCredentialForm onCreated={() => setShowCreate(false)} onCancel={() => setShowCreate(false)} />
+        </div>
       )}
 
       {isLoading && <Spinner />}

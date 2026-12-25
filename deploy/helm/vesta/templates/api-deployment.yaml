@@ -69,6 +69,12 @@ spec:
             - name: VESTA_HELM_IMAGE
               value: {{ include "vesta.selfUpdateHelmImage" . | quote }}
             {{- end }}
+            {{- if eq (include "vesta.enabled" (dict "Values" .Values "section" "clusterAccess" "default" false)) "true" }}
+            - name: VESTA_CLUSTER_ACCESS_SERVICE_ACCOUNT
+              value: {{ printf "%s-cluster-access" (include "vesta.fullname" .) | quote }}
+            - name: VESTA_CLUSTER_TERMINAL_IMAGE
+              value: {{ include "vesta.value" (dict "Values" .Values "path" (list "clusterAccess" "terminalImage") "default" "alpine/k8s:1.33.4") | quote }}
+            {{- end }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -80,6 +86,19 @@ spec:
                   name: {{ .Values.api.database.existingSecret | default (printf "%s-api-db" (include "vesta.fullname" .)) }}
                   key: {{ .Values.api.database.secretKey | default "DATABASE_URL" }}
                   {{- end }}
+            # Settings -> System -> Database writes this Secret, and it wins over the one
+            # above. Never rendered by the chart, so an upgrade cannot put the installed
+            # database back.
+            - name: VESTA_DATABASE_SECRET
+              value: {{ include "vesta.fullname" . }}-database
+            - name: VESTA_API_DEPLOYMENT
+              value: {{ include "vesta.fullname" . }}-api
+            - name: VESTA_DATABASE_URL_FROM_UI
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vesta.fullname" . }}-database
+                  key: DATABASE_URL
+                  optional: true
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:

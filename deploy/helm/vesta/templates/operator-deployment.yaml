@@ -43,6 +43,10 @@ spec:
               value: {{ include "vesta.fullname" . }}-activator-namespace
             - name: VESTA_ACTIVATOR_WAKE_ROLE
               value: {{ include "vesta.fullname" . }}-activator-wake
+          volumeMounts:
+            - name: vault-token
+              mountPath: /var/run/secrets/vesta/vault
+              readOnly: true
           ports:
             - containerPort: 8080
               name: metrics
@@ -69,3 +73,14 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      volumes:
+        # Sent to Vault or OpenBao when a secret store signs in with Kubernetes. Issued for
+        # the audience "vault" only, so the cluster itself does not accept it: a store that
+        # is not what it claims to be gains nothing from receiving it.
+        - name: vault-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: vault
+                  expirationSeconds: 3600

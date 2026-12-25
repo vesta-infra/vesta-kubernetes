@@ -383,6 +383,14 @@ CREATE TABLE IF NOT EXISTS mfa_reauth_grants (
 
 CREATE INDEX IF NOT EXISTS idx_mfa_reauth_grants_expires ON mfa_reauth_grants(expires_at);
 
+-- A recent proof of identity that opens changes, Secrets and the terminal in cluster access.
+CREATE TABLE IF NOT EXISTS cluster_unlocks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Instance-wide settings an admin can change without a redeploy. A key/value table
 -- rather than columns because the alternative -- adding a column to an existing table --
 -- silently never migrates here, as the comment above user_mfa_totp explains.
@@ -497,4 +505,72 @@ CREATE TABLE IF NOT EXISTS cost_samples (
 
 CREATE INDEX IF NOT EXISTS idx_cost_samples_project_time ON cost_samples(project_id, sampled_at DESC);
 CREATE INDEX IF NOT EXISTS idx_cost_samples_app_time ON cost_samples(app_id, sampled_at DESC);
+
+-- Where each alert stands, per rule and per app it covers. Kept so that restarting the API
+-- neither repeats an alert nor restarts its wait. A quiet alert has no row.
+CREATE TABLE IF NOT EXISTS alert_states (
+    rule_id UUID NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+    app_id TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    breaching_since TIMESTAMPTZ,
+    firing BOOLEAN NOT NULL DEFAULT false,
+    -- Why the rule cannot be checked, such as a missing metrics-server.
+    problem TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (rule_id, app_id, environment)
+);
+
+-- How the latest version of each app turned out, so a deploy is judged and announced once.
+CREATE TABLE IF NOT EXISTS rollout_outcomes (
+    namespace TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    decided_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (namespace, app_id)
+);
+
+-- Apps that are unhealthy, or were until a moment ago, so that restarting the API neither
+-- repeats an announcement nor forgets to say an app recovered.
+CREATE TABLE IF NOT EXISTS health_states (
+    namespace TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    reported BOOLEAN NOT NULL DEFAULT false,
+    since TIMESTAMPTZ,
+    PRIMARY KEY (namespace, app_id)
+);
+
+-- Certificates that need attention, and the last thing announced about each.
+CREATE TABLE IF NOT EXISTS certificate_states (
+    namespace TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    problem TEXT NOT NULL,
+    since TIMESTAMPTZ NOT NULL,
+    announced TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (namespace, app_id, secret)
+);
+
+-- Folders in git that describe a project's apps, with what each said when last read and
+-- when last applied.
+CREATE TABLE IF NOT EXISTS config_sources (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    project_id TEXT NOT NULL,
+    connection_id TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL,
+    host TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    path TEXT NOT NULL DEFAULT '',
+    auto_sync BOOLEAN NOT NULL DEFAULT false,
+    prune BOOLEAN NOT NULL DEFAULT false,
+    commit_sha TEXT NOT NULL DEFAULT '',
+    desired JSONB NOT NULL DEFAULT '{}'::jsonb,
+    applied JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error TEXT NOT NULL DEFAULT '',
+    checked_at TIMESTAMPTZ,
+    synced_sha TEXT NOT NULL DEFAULT '',
+    synced_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, provider, host, repository, branch, path)
+);
 `

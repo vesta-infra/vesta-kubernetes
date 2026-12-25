@@ -3,177 +3,170 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { Spinner } from './ui'
 
-/**
- * Sets the hostname and certificate the dashboard itself is served on.
- *
- * This edits the live Ingress, which Helm also renders from ui.ingress.* values. The next
- * `helm upgrade` re-renders it and reverts whatever is set here, so the panel shows the
- * matching --set flags rather than letting that surprise anyone later.
- */
+/** Sets the hostname and certificate the dashboard itself is served on. */
 export default function UIDomainSettings() {
   const queryClient = useQueryClient()
   const [host, setHost] = useState('')
   const [tls, setTls] = useState(true)
   const [issuer, setIssuer] = useState('')
-  const [error, setError] = useState('')
-  const [saved, setSaved] = useState<string[] | null>(null)
+  const [ingressClass, setIngressClass] = useState('')
   const [confirming, setConfirming] = useState(false)
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['uiDomain'],
     queryFn: () => api.getUIDomain(),
     // The certificate takes a minute or so to issue after a change.
-    refetchInterval: (q) => (q.state.data?.settings.tls && !q.state.data?.certReady ? 10000 : false),
+    refetchInterval: (q) => (q.state.data?.configured && q.state.data.settings.tls && !q.state.data.certReady ? 10000 : false),
   })
+  const { data: ssl } = useQuery({ queryKey: ['ssl-providers'], queryFn: api.listSSLProviders, retry: false })
 
-  const { data: ssl } = useQuery({
-    queryKey: ['sslProviders'],
-    queryFn: () => api.listSSLProviders(),
-  })
-
+  const current = data?.settings
   useEffect(() => {
-    if (!data?.settings) return
-    setHost(data.settings.host)
-    setTls(data.settings.tls)
-    setIssuer(data.settings.clusterIssuer)
-  }, [data])
+    if (!current) return
+    setHost(current.host)
+    setTls(current.tls)
+    setIssuer(current.clusterIssuer)
+    setIngressClass(current.ingressClassName)
+    // Only when a value changes: this query repeats while a certificate is pending, and
+    // must not wipe what is being typed.
+  }, [current?.host, current?.tls, current?.clusterIssuer, current?.ingressClassName]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useMutation({
-    mutationFn: () => api.setUIDomain({
-      host: host.trim(),
-      tls,
-      clusterIssuer: tls ? issuer : '',
-      ingressClassName: data?.settings.ingressClassName ?? '',
-    }),
-    onSuccess: (res) => {
-      setError(''); setConfirming(false); setSaved(res.helmValues)
+    mutationFn: () => api.setUIDomain({ host: host.trim(), tls, clusterIssuer: tls ? issuer : '', ingressClassName: ingressClass }),
+    onSettled: () => setConfirming(false),
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['uiDomain'] })
+      queryClient.invalidateQueries({ queryKey: ['networkSettings'] })
     },
-    onError: (e: Error) => { setError(e.message); setConfirming(false) },
   })
 
   if (isLoading) return <section className="card p-6"><Spinner /></section>
+  if (!data || !current) return <section className="card p-6 text-xs text-status-failed">{(error as Error)?.message || 'Could not load the dashboard domain'}</section>
 
-  const current = data?.settings
-  const changed = current && (host.trim() !== current.host || tls !== current.tls || (tls && issuer !== current.clusterIssuer))
+  const changed = !data.configured || host.trim() !== current.host || tls !== current.tls
+    || (tls && issuer !== current.clusterIssuer) || ingressClass !== current.ingressClassName
   const providers = ssl?.providers ?? []
+  const noIssuer = tls && !issuer && !ssl?.default && !data.certReady
+  const classes = data.ingressClasses
+  const edit = <T,>(set: (v: T) => void) => (v: T) => { set(v); save.reset(); setConfirming(false) }
+  const submit = () => {
+    // Nothing is taken away the first time, so there is nothing to confirm.
+    if (data.configured && host.trim() !== current.host) setConfirming(true)
+    else save.mutate()
+  }
 
   return (
     <section className="card p-6 space-y-5">
       <div>
         <h3 className="section-title">Dashboard Domain</h3>
         <p className="text-xs text-text-tertiary mt-1">
-          The hostname Vesta's own interface is served on. Separate from the domain your apps use.
+          {data.configured
+            ? "The hostname Vesta's own interface is served on. Separate from the domain your apps use."
+            : 'Vesta has no hostname yet, so it is only reachable by port-forward. Set one here.'}
         </p>
       </div>
 
-      {!data?.configured ? (
-        <div className="bg-surface-1 border border-border rounded-lg p-4">
-          <p className="text-xs text-text-secondary">
-            The dashboard has no ingress yet, so it is reachable only by port-forward. Create one once with Helm,
-            after which you can change the hostname here:
-          </p>
-          <code className="block mt-2 text-[11px] font-mono text-text-tertiary bg-surface-0 rounded px-3 py-2 overflow-x-auto">
-            helm upgrade vesta oci://ghcr.io/vesta-infra/charts/vesta -n {data?.namespace ?? 'vesta-system'} \<br />
-            &nbsp;&nbsp;--reuse-values --set ui.ingress.enabled=true --set ui.ingress.host=YOUR.DOMAIN
-          </code>
-        </div>
-      ) : (
-        <>
-          <div>
-            <label className="label">Hostname</label>
-            <input
-              value={host}
-              onChange={(e) => { setHost(e.target.value); setSaved(null) }}
-              placeholder="vesta.example.com"
-              spellCheck={false}
-              className="input-field font-mono text-sm"
-            />
-            <p className="text-[11px] text-text-tertiary mt-1">
-              Point this name at your ingress controller before saving, or the certificate cannot be issued.
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
-              <input type="checkbox" checked={tls} onChange={(e) => { setTls(e.target.checked); setSaved(null) }} />
-              Serve over HTTPS
-            </label>
-
-            {tls && (
-              <div className="pl-6">
-                <label className="label">Certificate issuer</label>
-                <select
-                  value={issuer}
-                  onChange={(e) => { setIssuer(e.target.value); setSaved(null) }}
-                  className="input-field text-sm"
-                >
-                  <option value="">Use the instance default</option>
-                  {providers.map((p: any) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name}{p.isDefault ? ' (default)' : ''}{p.ready ? '' : ' — not ready'}
-                    </option>
-                  ))}
-                </select>
-                {providers.length === 0 && (
-                  <p className="text-[11px] text-text-tertiary mt-1">
-                    No issuers configured. Add one under SSL Certificates first.
-                  </p>
-                )}
-              </div>
-            )}
-          </div>
-
-          {current?.tls && (
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className={`w-1.5 h-1.5 rounded-full ${data?.certReady ? 'bg-status-running' : 'bg-status-pending'}`} />
-              <span className="text-text-tertiary">
-                {data?.certReady ? 'Certificate issued' : (data?.certMessage || 'Certificate pending')}
-              </span>
-            </div>
-          )}
-
-          {confirming ? (
-            <div className="bg-surface-1 border border-status-failed/30 rounded-lg p-4 space-y-3">
-              <p className="text-sm text-text-primary">Change the dashboard hostname to {host.trim()}?</p>
-              <p className="text-[11px] text-text-tertiary">
-                {current?.host} stops serving immediately. If the new name does not resolve to your ingress
-                controller, the dashboard is reachable only by port-forward until you fix it.
-              </p>
-              <div className="flex gap-3">
-                <button onClick={() => save.mutate()} disabled={save.isPending} className="btn-primary text-xs">
-                  {save.isPending ? 'Applying...' : 'Change it'}
-                </button>
-                <button onClick={() => setConfirming(false)} className="btn-ghost text-xs">Cancel</button>
-              </div>
-            </div>
-          ) : (
-            <button
-              onClick={() => { setError(''); setConfirming(true) }}
-              disabled={!changed || !host.trim()}
-              className="btn-primary text-xs"
-            >
-              Save
-            </button>
-          )}
-
-          {/* Helm re-renders this Ingress from values, so a change here is reverted on the
-              next upgrade unless the same values are passed. Say so, with the flags. */}
-          <div className="pt-4 border-t border-border">
-            <p className="text-[11px] text-text-tertiary mb-2">
-              {saved
-                ? 'Saved. Helm re-creates this ingress from its values on every upgrade, so pass these to keep it:'
-                : 'Helm owns this ingress. To make the current setting survive `helm upgrade`, pass:'}
-            </p>
-            <code className="block text-[11px] font-mono text-text-secondary bg-surface-0 rounded px-3 py-2 overflow-x-auto whitespace-pre">
-              {(saved ?? data?.helmValues ?? []).join(' \\\n  ')}
-            </code>
-          </div>
-        </>
+      {classes.length === 0 && (
+        <p className="text-xs text-status-degraded">
+          This cluster has no ingress controller, and a hostname needs one. Install Traefik or ingress-nginx, then reload this page.
+        </p>
       )}
 
-      {error && <p className="text-xs text-status-failed">{error}</p>}
+      <form onSubmit={(e) => { e.preventDefault(); submit() }} className="space-y-5">
+        <div>
+          <label className="label" htmlFor="ui-host">Hostname</label>
+          <input
+            id="ui-host"
+            value={host}
+            onChange={(e) => edit(setHost)(e.target.value)}
+            placeholder="vesta.example.com"
+            spellCheck={false}
+            className="input-field font-mono text-sm"
+            required
+          />
+          <p className="text-[11px] text-text-tertiary mt-1">
+            {data.addresses.length > 0
+              ? <>First point this name at <span className="font-mono text-text-secondary">{data.addresses.join(' or ')}</span> in your DNS.</>
+              : 'First point this name at your ingress controller in your DNS.'}
+            {' '}Until it resolves, no certificate can be issued.
+          </p>
+        </div>
+
+        {(classes.length > 1 || (ingressClass && !classes.some((k) => k.name === ingressClass))) && (
+          <div>
+            <label className="label" htmlFor="ui-class">Ingress class</label>
+            <select id="ui-class" value={ingressClass} onChange={(e) => edit(setIngressClass)(e.target.value)} className="input-field text-sm">
+              {!current.ingressClassName && <option value="">Use the default</option>}
+              {ingressClass && !classes.some((k) => k.name === ingressClass) && <option value={ingressClass}>{ingressClass} (not found)</option>}
+              {classes.map((k) => <option key={k.name} value={k.name}>{k.name}{k.default ? ' (cluster default)' : ''}</option>)}
+            </select>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <label className="flex items-center gap-2 text-sm text-text-primary cursor-pointer">
+            <input type="checkbox" checked={tls} onChange={(e) => edit(setTls)(e.target.checked)} />
+            Serve over HTTPS
+          </label>
+          {tls && (
+            <div className="pl-6">
+              <label className="label" htmlFor="ui-issuer">Certificate issuer</label>
+              <select id="ui-issuer" value={issuer} onChange={(e) => edit(setIssuer)(e.target.value)} className="input-field text-sm">
+                <option value="">Use the instance default</option>
+                {issuer && !providers.some((p) => p.name === issuer) && <option value={issuer}>{issuer}</option>}
+                {providers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {p.name}{p.isDefault ? ' (default)' : ''}{p.ready ? '' : ' — not ready'}
+                  </option>
+                ))}
+              </select>
+              {noIssuer && (
+                <p className="text-[11px] text-status-degraded mt-1">
+                  There is no default issuer yet. Add one under SSL Certificates below, or turn HTTPS off for now.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {data.configured && current.tls && (
+          <div className="flex items-center gap-2 text-[11px]">
+            <span className={`w-1.5 h-1.5 rounded-full ${data.certReady ? 'bg-status-running' : 'bg-status-pending'}`} />
+            <span className="text-text-tertiary">
+              {data.certReady ? 'Certificate issued' : (data.certMessage || 'Certificate pending')}
+            </span>
+          </div>
+        )}
+
+        {confirming ? (
+          <div className="bg-surface-1 border border-status-failed/30 rounded-lg p-4 space-y-3" role="alert">
+            <p className="text-sm text-text-primary">Move the dashboard to {host.trim()}?</p>
+            <p className="text-[11px] text-text-tertiary">
+              {current.host} stops working at once. If the new name does not reach your ingress controller, only
+              port-forward will until you fix it. Passkeys belong to a hostname, so anyone using one as their second
+              step needs a backup code or an authenticator app to sign in at the new one.
+            </p>
+            <div className="flex gap-3">
+              <button type="button" onClick={() => save.mutate()} disabled={save.isPending} className="btn-primary text-xs">
+                {save.isPending ? 'Applying…' : 'Move it'}
+              </button>
+              <button type="button" onClick={() => setConfirming(false)} className="btn-ghost text-xs">Cancel</button>
+            </div>
+          </div>
+        ) : (
+          <button type="submit" disabled={!changed || !host.trim() || classes.length === 0 || save.isPending} className="btn-primary text-xs">
+            {save.isPending ? 'Applying…' : 'Save'}
+          </button>
+        )}
+      </form>
+
+      {save.isSuccess && (
+        <p className="text-xs text-status-running">
+          Saved. Vesta will answer at <a href={save.data.url} className="underline underline-offset-4">{save.data.url}</a>
+          {save.data.settings.tls ? ' once the certificate is issued, usually within a minute.' : '.'}
+        </p>
+      )}
+      {save.isError && <p className="text-xs text-status-failed">{(save.error as Error).message}</p>}
     </section>
   )
 }
-

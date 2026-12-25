@@ -179,8 +179,8 @@ func TestMCPWriteToolsSendTheRightBodies(t *testing.T) {
 			map[string]any{"environment": "staging", "version": float64(3), "reason": ""}},
 		{"restart", map[string]any{"appId": "web", "environment": "staging"}, "/api/v1/apps/web/restart",
 			map[string]any{"environment": "staging"}},
-		{"scale", map[string]any{"appId": "web", "replicas": 2}, "/api/v1/apps/web/scale",
-			map[string]any{"replicas": float64(2)}},
+		{"scale", map[string]any{"appId": "web", "environment": "staging", "replicas": 2}, "/api/v1/apps/web/scale",
+			map[string]any{"environment": "staging", "replicas": float64(2)}},
 	}
 	for _, c := range cases {
 		if res := callTool(t, cs, c.tool, c.args); res.IsError {

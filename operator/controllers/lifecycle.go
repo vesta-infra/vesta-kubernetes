@@ -35,6 +35,19 @@ func atRest(desiredState string) bool {
 	return false
 }
 
+// awaitingFirstStartAnnotation is set by the API on an app created stopped, and removed when
+// it is first started. Must match the API's constant.
+const awaitingFirstStartAnnotation = "kubernetes.getvesta.sh/awaiting-first-start"
+
+// neverStarted reports whether an app is still being set up, so nothing of it may run yet.
+//
+// Not the same as stopped: cron jobs of an app that ran and was then stopped keep firing, and
+// changing that would silently end jobs somebody relies on.
+func neverStarted(app *vestav1alpha1.VestaApp) bool {
+	return normalizeDesiredState(app.Spec.DesiredState) == vestav1alpha1.DesiredStateStopped &&
+		app.Annotations[awaitingFirstStartAnnotation] == "true"
+}
+
 // resolveReplicas returns the replica count for an environment and whether the operator
 // should write it onto the Deployment at all.
 //

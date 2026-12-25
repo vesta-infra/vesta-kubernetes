@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -117,31 +116,12 @@ func (h *Handler) SetCostSettings(c *gin.Context) {
 		return
 	}
 
-	ctx := c.Request.Context()
-	// One VestaConfig or refuse, for the same reason as the security posture: rateCard
-	// reads the first one listed, so writing to one of several takes effect unpredictably.
-	list, err := h.K8s.ListResources(ctx, k8s.VestaConfigGVR, "", "")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
-		return
-	}
-	if len(list.Items) > 1 {
-		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409,
-			Message: "more than one VestaConfig exists, so the rate card cannot be set safely"})
-		return
-	}
-	if len(list.Items) == 0 {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "no VestaConfig found; install the Helm chart first"})
-		return
-	}
-
 	var value interface{} = cost
 	if cost == nil {
 		value = nil // removes spec.cost entirely
 	}
-	patch, _ := json.Marshal(map[string]interface{}{"spec": map[string]interface{}{"cost": value}})
-	if _, err := h.K8s.PatchClusterResource(ctx, k8s.VestaConfigGVR, list.Items[0].GetName(), patch); err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	if err := h.patchVestaConfig(c.Request.Context(), map[string]interface{}{"cost": value}, "cost"); err != nil {
+		respondConfigError(c, err)
 		return
 	}
 

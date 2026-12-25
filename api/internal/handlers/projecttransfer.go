@@ -168,7 +168,7 @@ func (h *Handler) collectSharedSecrets(c *gin.Context, projectID string) []bundl
 		entry, ok := grouped[name]
 		if !ok {
 			data, _, _ := unstructuredNestedMap(spec, "data")
-			entry = &bundle.SharedSecretEntry{Name: name, Data: stringMap(data)}
+			entry = &bundle.SharedSecretEntry{Name: name, Data: stringMap(data), External: externalRef(spec)}
 			grouped[name] = entry
 		}
 		if env != "" {
@@ -459,6 +459,14 @@ func (h *Handler) applyPayload(c *gin.Context, payload *bundle.Payload, projectI
 			if err := h.K8s.EnsureNamespace(ctx, namespace); err != nil {
 				return created, err
 			}
+			secretSpec := map[string]interface{}{"type": "Opaque", "project": projectID}
+			if shared.External != nil {
+				// Works once this instance has a store of that name open to the project. The
+				// operator checks that, so a bundle cannot grant itself access.
+				secretSpec["externalSecret"] = shared.External
+			} else {
+				secretSpec["data"] = anyMap(shared.Data)
+			}
 			obj := map[string]interface{}{
 				"apiVersion": "kubernetes.getvesta.sh/v1alpha1",
 				"kind":       "VestaSecret",
@@ -470,11 +478,7 @@ func (h *Handler) applyPayload(c *gin.Context, payload *bundle.Payload, projectI
 						"kubernetes.getvesta.sh/shared":  "true",
 					},
 				},
-				"spec": map[string]interface{}{
-					"type":    "Opaque",
-					"project": projectID,
-					"data":    anyMap(shared.Data),
-				},
+				"spec": secretSpec,
 			}
 			if _, err := h.K8s.CreateResource(ctx, k8s.VestaSecretGVR, namespace, obj); err != nil {
 				return created, fmt.Errorf("creating shared secret %q in %q: %w", shared.Name, env, err)

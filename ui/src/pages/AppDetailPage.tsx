@@ -9,10 +9,12 @@ import { parseEnvContent, secretKeyError, truncateSecretKey } from '../lib/secre
 import CopyEnvButton from '../components/CopyEnvButton'
 import RevealableInput from '../components/RevealableInput'
 import AppDiagnostics from '../components/AppDiagnostics'
+import CertificateStatus from '../components/CertificateStatus'
 import { ImageRepositoryInput, ImageTagInput } from '../components/RegistryPicker'
 import { BranchPicker } from '../components/BranchPicker'
 import { PodLogs, PodTerminal, type PodSource } from '../components/PodViewers'
 import { DeployDrawer } from '../components/DeployDrawer'
+import { ConfigSourceNote } from '../components/ConfigSourcesSection'
 import {
   Button, CopyButton, Dialog, EmptyState, Field, Icon, Menu, Notice, PageHeader, Panel, Spinner, StatusBadge,
   TechValue, type MenuItem,
@@ -293,9 +295,17 @@ export default function AppDetailPage() {
         }
       />
 
-      {(stopMutation.isError || deleteMutation.isError || wakeMutation.isError || startMutation.isError || sleepMutation.isError) && (
+      {projectId && <ConfigSourceNote projectId={projectId} appName={app.name} />}
+
+      {canMutate && phase === 'Stopped' && (
+        <Notice tone="info" title="This app is stopped">
+          Add the secrets, volumes and addons it needs, then press Start. Deploying sets the image but does not start it.
+        </Notice>
+      )}
+
+      {(stopMutation.isError || deleteMutation.isError || wakeMutation.isError || startMutation.isError || sleepMutation.isError || rollbackMutation.isError) && (
         <Notice tone="danger" title="That action failed">
-          {((stopMutation.error || deleteMutation.error || wakeMutation.error || startMutation.error || sleepMutation.error) as Error)?.message}
+          {((stopMutation.error || deleteMutation.error || wakeMutation.error || startMutation.error || sleepMutation.error || rollbackMutation.error) as Error)?.message}
         </Notice>
       )}
 
@@ -450,14 +460,13 @@ export default function AppDetailPage() {
                   const envDomains = env.ingress?.domains || (env.ingress?.domain ? [env.ingress.domain] : [])
                   const redirectDomains = env.ingress?.redirectDomains || []
                   if (envDomains.length === 0 && redirectDomains.length === 0) return null
-                  const tlsEnabled = env.ingress?.tls
+                  const tlsEnabled = env.ingress?.tls ?? app.spec?.ingress?.tls
                   const scheme = tlsEnabled ? 'https' : 'http'
                   const targetDomain = env.ingress?.redirectTarget || envDomains[0] || ''
                   return (
                     <div key={env.name} className="px-5 py-4">
-                      <div className="flex items-center gap-2 mb-2.5">
+                      <div className="mb-2.5">
                         <span className="chip">{env.name}</span>
-                        {tlsEnabled && <span className="inline-flex items-center gap-1 text-meta text-text-secondary"><Icon name="lock" size={12} />TLS</span>}
                       </div>
                       {envDomains.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
@@ -494,6 +503,7 @@ export default function AppDetailPage() {
                           ))}
                         </div>
                       )}
+                      {tlsEnabled && <div className="mt-2.5"><CertificateStatus appId={appId!} environment={env.name} /></div>}
                     </div>
                   )
                 })}
@@ -2909,6 +2919,7 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
   const [rps, setRps] = useState('')
   const [rpm, setRpm] = useState('')
   const [connections, setConnections] = useState('')
+  const [proxies, setProxies] = useState('0')
 
   const { data } = useQuery({
     queryKey: ['rateLimits', appId, env],
@@ -2921,6 +2932,7 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
       setRps(data.limits['nginx.ingress.kubernetes.io/limit-rps'] || '')
       setRpm(data.limits['nginx.ingress.kubernetes.io/limit-rpm'] || '')
       setConnections(data.limits['nginx.ingress.kubernetes.io/limit-connections'] || '')
+      setProxies(String(data.proxies ?? 0))
     }
   }, [data])
 
@@ -2932,6 +2944,7 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
         'nginx.ingress.kubernetes.io/limit-rpm': rpm,
         'nginx.ingress.kubernetes.io/limit-connections': connections,
       },
+      ...(data?.controller === 'traefik' ? { proxies: Number(proxies) || 0 } : {}),
     }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['rateLimits', appId, env] })
@@ -2956,6 +2969,15 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
       </div>
       {!data?.ingressFound && (
         <p className="text-xs text-text-tertiary">No ingress found for this environment</p>
+      )}
+      {data?.ingressFound && Object.keys(data.limits ?? {}).length > 0 && !data.enforced && (
+        <p className="text-xs text-status-pending mb-3">
+          {data.controller === 'traefik'
+            ? 'Not enforced: these limits were saved before Vesta supported Traefik here. Open Configure and save to turn them on.'
+            : data.controller === 'other'
+              ? 'Not enforced: rate limits need Traefik or NGINX as the ingress controller.'
+              : 'Vesta could not tell which ingress controller serves this app, so these limits may not be enforced.'}
+        </p>
       )}
       {data?.ingressFound && !editing && (
         <div className="flex flex-wrap gap-3">
@@ -2989,6 +3011,17 @@ function RateLimitSection({ appId, environments, role }: { appId: string; enviro
               <input type="number" min="0" value={connections} onChange={e => setConnections(e.target.value)} placeholder="Unlimited" className="input-field font-mono text-xs" />
             </div>
           </div>
+          <p className="text-[11px] text-text-tertiary">Counted per visitor IP address. Short bursts of up to five times the per-second or per-minute limit are let through.</p>
+          {data?.controller === 'traefik' && (
+            <div>
+              <label className="label" htmlFor="rate-limit-proxies">Load balancers or CDNs in front of Traefik</label>
+              <input id="rate-limit-proxies" type="number" min="0" max="10" value={proxies} onChange={e => setProxies(e.target.value)} className="input-field font-mono text-xs sm:w-1/3" />
+              <p className="text-[11px] text-text-tertiary mt-1">
+                Get this right first. If one hides visitors' addresses and this is 0, everyone shares a single limit.
+                Traefik must also trust their X-Forwarded-For header.
+              </p>
+            </div>
+          )}
           <div className="flex gap-2">
             <button onClick={() => mutation.mutate()} disabled={mutation.isPending} className="btn-primary text-xs">
               {mutation.isPending ? 'Saving...' : 'Save'}
@@ -3192,7 +3225,8 @@ function CloneAppModal({ appName, isPending, error, onClone, onClose }: {
     <div className="card p-5">
       <h3 className="section-title mb-4">Clone App</h3>
       <p className="text-xs text-text-tertiary mb-4">
-        Create a copy of <span className="font-mono text-text-secondary">{appName}</span> with the same configuration.
+        Create a copy of <span className="font-mono text-text-secondary">{appName}</span> with the same configuration, but without its
+        domains. The copy is created stopped.
       </p>
       <form onSubmit={(e) => { e.preventDefault(); onClone({ name, ...(targetProject && { project: targetProject }) }) }}>
         <div className="mb-4">

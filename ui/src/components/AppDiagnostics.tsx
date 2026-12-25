@@ -26,7 +26,7 @@ function timeAgo(iso?: string): string {
 export default function AppDiagnostics({ appId, phase }: { appId: string; phase?: string }) {
   const healthy = phase === 'Running' || phase === 'Sleeping' || phase === 'Stopped'
 
-  const { data, isLoading, refetch, isFetching } = useQuery({
+  const { data, isLoading, refetch, isFetching, error } = useQuery({
     queryKey: ['appDiagnostics', appId],
     queryFn: () => api.getAppDiagnostics(appId),
     // Only poll while something is wrong; a healthy app doesn't need the traffic.
@@ -46,7 +46,7 @@ export default function AppDiagnostics({ appId, phase }: { appId: string; phase?
     <section className="card p-5 border-status-failed/20">
       <div className="flex items-start justify-between gap-4 mb-4">
         <div className="min-w-0">
-          <h3 className="section-title">Why it's not running</h3>
+          <h3 className="section-title">{phase === 'Degraded' ? 'Why it’s degraded' : 'Why it’s not running'}</h3>
           {data?.reason && (
             <p className="mt-2 flex items-center gap-2">
               <span className="status-badge border bg-status-failed-bg text-status-failed border-status-failed/20">
@@ -68,7 +68,11 @@ export default function AppDiagnostics({ appId, phase }: { appId: string; phase?
 
       {isLoading && <p className="text-xs text-text-tertiary">Gathering diagnostics...</p>}
 
-      {!isLoading && !hasFindings && !data?.message && (
+      {error && (
+        <p className="text-xs text-status-failed leading-relaxed">Could not check: {(error as Error).message}</p>
+      )}
+
+      {!isLoading && !error && !hasFindings && !data?.message && (
         <p className="text-xs text-text-tertiary leading-relaxed">
           No specific cause found yet. The app may still be starting -- check the Logs tab
           if this persists.

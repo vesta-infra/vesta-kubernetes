@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/util/retry"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
 	"kubernetes.getvesta.sh/api/internal/services"
@@ -253,8 +254,7 @@ func (h *Handler) RollbackApp(c *gin.Context) {
 		if !ok {
 			continue
 		}
-		ver, _ := record["version"].(float64)
-		if int(ver) != req.Version {
+		if ver, ok := recordVersion(record); !ok || ver != int64(req.Version) {
 			continue
 		}
 		recEnv, _ := record["environment"].(string)
@@ -281,48 +281,63 @@ func (h *Handler) RollbackApp(c *gin.Context) {
 		rollbackTag = targetImage[idx+1:]
 	}
 
-	environments, _, _ := unstructuredNestedSlice(spec, "environments")
-	updated := false
-	for i, raw := range environments {
-		envMap, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		if getNestedString(envMap, "name") == req.Environment {
-			envImage, _ := envMap["image"].(map[string]interface{})
-			if envImage == nil {
-				envImage = map[string]interface{}{}
+	// The operator writes to the app while a deploy is failing, which is exactly when
+	// a rollback is asked for, so a conflict is retried on a fresh copy.
+	attempt := 0
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if attempt++; attempt > 1 {
+			fresh, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appId)
+			if err != nil {
+				return err
 			}
-			envImage["tag"] = rollbackTag
-			envMap["image"] = envImage
-			environments[i] = envMap
-			updated = true
-			break
+			existing = fresh
+			spec, _, _ = unstructuredNestedMap(existing.Object, "spec")
 		}
-	}
-	if !updated {
-		imageSpec, _, _ := unstructuredNestedMap(spec, "image")
-		if imageSpec == nil {
-			imageSpec = map[string]interface{}{}
+
+		environments, _, _ := unstructuredNestedSlice(spec, "environments")
+		updated := false
+		for i, raw := range environments {
+			envMap, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if getNestedString(envMap, "name") == req.Environment {
+				envImage, _ := envMap["image"].(map[string]interface{})
+				if envImage == nil {
+					envImage = map[string]interface{}{}
+				}
+				envImage["tag"] = rollbackTag
+				envMap["image"] = envImage
+				environments[i] = envMap
+				updated = true
+				break
+			}
 		}
-		imageSpec["tag"] = rollbackTag
-		spec["image"] = imageSpec
-	} else {
-		spec["environments"] = environments
-	}
-	existing.Object["spec"] = spec
+		if !updated {
+			imageSpec, _, _ := unstructuredNestedMap(spec, "image")
+			if imageSpec == nil {
+				imageSpec = map[string]interface{}{}
+			}
+			imageSpec["tag"] = rollbackTag
+			spec["image"] = imageSpec
+		} else {
+			spec["environments"] = environments
+		}
+		existing.Object["spec"] = spec
 
-	// Store the target environment as an annotation for the operator to record in deployment history
-	metadata, _ := existing.Object["metadata"].(map[string]interface{})
-	annotations, _ := metadata["annotations"].(map[string]interface{})
-	if annotations == nil {
-		annotations = map[string]interface{}{}
-	}
-	annotations["vesta.sh/last-deploy-environment"] = req.Environment
-	metadata["annotations"] = annotations
-	existing.Object["metadata"] = metadata
+		// Store the target environment as an annotation for the operator to record in deployment history
+		metadata, _ := existing.Object["metadata"].(map[string]interface{})
+		annotations, _ := metadata["annotations"].(map[string]interface{})
+		if annotations == nil {
+			annotations = map[string]interface{}{}
+		}
+		annotations["vesta.sh/last-deploy-environment"] = req.Environment
+		metadata["annotations"] = annotations
+		existing.Object["metadata"] = metadata
 
-	_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, existing)
+		_, err := h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, existing)
+		return err
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: fmt.Sprintf("failed to rollback app image tag: %v", err)})
 		return
@@ -352,6 +367,18 @@ func (h *Handler) RollbackApp(c *gin.Context) {
 
 	h.auditLog(c, "rollback", "app", appId, appId, project, req.Environment,
 		map[string]interface{}{"version": req.Version, "image": targetImage, "reason": req.Reason})
+}
+
+// recordVersion reads a deployment record's version. The Kubernetes client decodes
+// whole numbers as int64; plain encoding/json would give float64.
+func recordVersion(record map[string]interface{}) (int64, bool) {
+	switch v := record["version"].(type) {
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	}
+	return 0, false
 }
 
 func (h *Handler) ListDeployments(c *gin.Context) {
@@ -435,6 +462,7 @@ func (h *Handler) RestartApp(c *gin.Context) {
 	h.auditLog(c, "restart", "app", appId, appId, project, req.Environment, nil)
 }
 
+// ScaleApp sets how many replicas one environment of an app runs.
 func (h *Handler) ScaleApp(c *gin.Context) {
 	appId := c.Param("appId")
 	var req models.ScaleRequest
@@ -443,37 +471,86 @@ func (h *Handler) ScaleApp(c *gin.Context) {
 		return
 	}
 
-	patch := map[string]interface{}{
-		"spec": map[string]interface{}{
-			"scaling": map[string]interface{}{
-				"replicas": req.Replicas,
-			},
-		},
-	}
-	patchBytes, _ := json.Marshal(patch)
-	_, err := h.K8s.PatchResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appId, patchBytes)
+	var project, note string
+	refusal := 0 // the HTTP status when the request itself cannot be carried out
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		app, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appId)
+		if err != nil {
+			return err
+		}
+		spec, _, _ := unstructuredNestedMap(app.Object, "spec")
+		project = getNestedString(spec, "project")
+		environments, _, _ := unstructuredNestedSlice(spec, "environments")
+
+		if req.Environment == "" {
+			names := specEnvironmentNames(spec)
+			if len(names) != 1 {
+				refusal = http.StatusBadRequest
+				return fmt.Errorf("name the environment to scale: this app has %d (%s)", len(names), strings.Join(names, ", "))
+			}
+			req.Environment = names[0]
+		}
+
+		found := false
+		for _, raw := range environments {
+			env, ok := raw.(map[string]interface{})
+			if !ok || getNestedString(env, "name") != req.Environment {
+				continue
+			}
+			if autoscale, _ := env["autoscale"].(map[string]interface{}); autoscale["enabled"] == true {
+				// The autoscaler owns the replica count, so the number would be ignored.
+				refusal = http.StatusConflict
+				return fmt.Errorf("%s is autoscaled in %s: change its minimum and maximum, or turn autoscaling off first", appId, req.Environment)
+			}
+			env["replicas"] = int64(*req.Replicas)
+			found = true
+		}
+		if !found {
+			refusal = http.StatusBadRequest
+			return fmt.Errorf("app has no environment %q", req.Environment)
+		}
+		spec["environments"] = environments
+		app.Object["spec"] = spec
+
+		note = ""
+		if state := getNestedString(spec, "desiredState"); state == "stopped" || state == "sleeping" {
+			note = fmt.Sprintf("the app is %s, so this takes effect when it runs again", state)
+		}
+		_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, app)
+		return err
+	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		code := refusal
+		switch {
+		case code != 0:
+		case k8serrors.IsNotFound(err):
+			code = http.StatusNotFound
+		case k8serrors.IsConflict(err):
+			code = http.StatusConflict
+		default:
+			code = http.StatusInternalServerError
+		}
+		c.JSON(code, models.ErrorResponse{Code: code, Message: err.Error()})
 		return
 	}
 
-	// Resolve project for notification
-	if existing, e := h.K8s.GetResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appId); e == nil {
-		spec, _, _ := unstructuredNestedMap(existing.Object, "spec")
-		project := getNestedString(spec, "project")
-		h.Notifier.Send(c.Request.Context(), services.NotificationEvent{
-			Type:        services.EventAppScaled,
-			ProjectID:   project,
-			AppID:       appId,
-			TriggeredBy: c.GetString("userId"),
-			Message:     fmt.Sprintf("Scaled %s to %d replicas", appId, req.Replicas),
-		})
+	h.Notifier.Send(c.Request.Context(), services.NotificationEvent{
+		Type:        services.EventAppScaled,
+		ProjectID:   project,
+		AppID:       appId,
+		Environment: req.Environment,
+		TriggeredBy: c.GetString("userId"),
+		Message:     fmt.Sprintf("Scaled %s to %d replicas in %s", appId, *req.Replicas, req.Environment),
+	})
+
+	resp := gin.H{"replicas": *req.Replicas, "environment": req.Environment}
+	if note != "" {
+		resp["note"] = note
 	}
+	c.JSON(http.StatusOK, resp)
 
-	c.JSON(http.StatusOK, gin.H{"replicas": req.Replicas})
-
-	h.auditLog(c, "scale", "app", appId, appId, "", "",
-		map[string]interface{}{"replicas": req.Replicas})
+	h.auditLog(c, "scale", "app", appId, appId, project, req.Environment,
+		map[string]interface{}{"replicas": *req.Replicas})
 }
 
 func extractTag(image string) string {
@@ -515,7 +592,13 @@ func (h *Handler) appHasEnvironment(obj map[string]interface{}, envName string) 
 func (h *Handler) patchLifecycle(c *gin.Context, spec map[string]interface{}, verb, action, result string) {
 	appId := c.Param("appId")
 
-	patchBytes, _ := json.Marshal(map[string]interface{}{"spec": spec})
+	patch := map[string]interface{}{"spec": spec}
+	if spec["desiredState"] == "running" {
+		patch["metadata"] = map[string]interface{}{
+			"annotations": map[string]interface{}{awaitingFirstStartAnnotation: nil},
+		}
+	}
+	patchBytes, _ := json.Marshal(patch)
 	if _, err := h.K8s.PatchResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appId, patchBytes); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{
 			Code: 500, Message: fmt.Sprintf("failed to %s app: %v", verb, err)})

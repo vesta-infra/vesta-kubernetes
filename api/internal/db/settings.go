@@ -40,6 +40,18 @@ const (
 	SettingUpdateCheckedAt     = "update.checked_at"
 )
 
+// SettingInstanceEmail holds the mail server for Vesta's own mail as JSON, without its
+// password, which is kept in a Secret.
+const SettingInstanceEmail = "notifications.email"
+
+// How Vesta itself is reached. Each overrides the environment variable the chart sets for it;
+// unset means use that one.
+const (
+	SettingPublicURL      = "network.public_url"
+	SettingTrustedProxies = "network.trusted_proxies"
+	SettingAllowedOrigins = "network.allowed_origins"
+)
+
 // GetSetting reads an instance setting. A missing key returns ErrNotFound so callers can
 // tell "never configured" from "explicitly set to empty" and apply their own default.
 func (d *DB) GetSetting(ctx context.Context, key string) (string, error) {
@@ -73,6 +85,12 @@ func (d *DB) SetSetting(ctx context.Context, key, value, updatedBy string) error
 		VALUES ($1, $2, $3, now())
 		ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = now()`,
 		key, value, by)
+	return err
+}
+
+// DeleteSetting removes an instance setting, so it reads as never configured.
+func (d *DB) DeleteSetting(ctx context.Context, key string) error {
+	_, err := d.ExecContext(ctx, `DELETE FROM instance_settings WHERE key = $1`, key)
 	return err
 }
 
