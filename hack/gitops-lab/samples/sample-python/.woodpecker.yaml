@@ -1,0 +1,18 @@
+when:
+  - event: push
+    branch: main
+steps:
+  - name: build-and-deploy
+    image: docker.io/library/docker:28-cli
+    environment:
+      DOCKER_HOST: tcp://dind:2375
+      APP: ci-python
+      IMAGE: sample-python
+      MODE: pack
+      CI_NAME: woodpecker
+      VESTA_URL:
+        from_secret: vesta_url
+      VESTA_TOKEN:
+        from_secret: vesta_token
+    commands:
+      - SHA=$CI_COMMIT_SHA sh ci/build-and-deploy.sh

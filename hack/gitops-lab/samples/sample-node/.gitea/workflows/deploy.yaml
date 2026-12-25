@@ -1,0 +1,25 @@
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: docker
+    defaults:
+      run:
+        shell: sh
+    steps:
+      # Plain git rather than actions/checkout: one fewer thing fetched from outside.
+      - name: checkout
+        run: |
+          git clone -q "${{ github.server_url }}/${{ github.repository }}.git" .
+          git checkout -q "${{ github.sha }}"
+      - name: build and deploy
+        env:
+          APP: ci-node
+          IMAGE: sample-node
+          MODE: pack
+          SHA: ${{ github.sha }}
+          CI_NAME: gitea-actions
+          VESTA_URL: ${{ secrets.VESTA_URL }}
+          VESTA_TOKEN: ${{ secrets.VESTA_TOKEN }}
+        run: sh ci/build-and-deploy.sh
