@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { api } from '../lib/api'
 import { CreateAppForm } from '../components/CreateAppForm'
 import { useUserRole } from '../lib/useRole'
+import { matchApp, searchTerm } from '../lib/appSearch'
 import {
   Button, DataTable, EmptyState, ErrorState, Icon, Menu, Notice, PageHeader, Pagination, Panel,
   SkeletonRows, Spinner, StatusBadge, Tooltip, type Column,
@@ -86,9 +87,11 @@ export default function AppsPage() {
 
   // Filters combine with AND. The API ignores ?environment, so it is applied here.
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase()
-    return rows.filter((r: any) =>
-      (!needle || r.name?.toLowerCase().includes(needle) || r.projectLabel.toLowerCase().includes(needle)) &&
+    const term = searchTerm(q)
+    return rows.flatMap((r: any) => {
+      const match = matchApp(r, term)
+      return match ? [{ ...r, matchedDomain: match.domain }] : []
+    }).filter((r: any) =>
       (!envFilter || r.envs.includes(envFilter)) &&
       (!statusFilter || (statusFilter === 'problems' ? isProblem(r.phase) : r.phase === statusFilter)))
   }, [rows, q, envFilter, statusFilter])
@@ -168,9 +171,12 @@ export default function AppsPage() {
       header: 'App',
       sortable: true,
       cell: (r) => (
-        <Link to={detailHref(r.id)} className="block min-w-0 max-w-[280px] text-body font-medium text-text-primary hover:underline underline-offset-4 decoration-border-strong truncate" title={r.name}>
-          {r.name}
-        </Link>
+        <>
+          <Link to={detailHref(r.id)} className="block min-w-0 max-w-[280px] text-body font-medium text-text-primary hover:underline underline-offset-4 decoration-border-strong truncate" title={r.name}>
+            {r.name}
+          </Link>
+          <MatchedDomain domain={r.matchedDomain} />
+        </>
       ),
     },
     { key: 'project', header: 'Project', className: 'hidden lg:table-cell', cell: (r) => <span className="font-mono text-tech text-text-secondary">{r.projectLabel || <Missing why="No project" />}</span> },
@@ -246,7 +252,7 @@ export default function AppsPage() {
             type="search"
             value={searchDraft}
             onChange={(e) => setSearchDraft(e.target.value)}
-            placeholder="Search by name or project"
+            placeholder="Search by name, project or domain"
             className="input-field pl-9"
           />
         </div>
@@ -310,6 +316,7 @@ export default function AppsPage() {
                 <Link to={detailHref(r.id)} className="flex items-start gap-3 px-4 py-3 min-h-[56px] hover:bg-surface-3 transition-colors">
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-medium text-text-primary truncate">{r.name}</p>
+                    <MatchedDomain domain={r.matchedDomain} />
                     <p className="mt-1 flex flex-wrap gap-1">{r.envs.length ? r.envs.map((e: string) => <span key={e} className="chip">{e}</span>) : <span className="text-meta text-text-tertiary">No environments</span>}</p>
                   </div>
                   <div className="flex flex-col items-end gap-1 shrink-0">
@@ -368,6 +375,12 @@ function FilterSelect({ label, value, onChange, options }: {
   )
 }
 
+/** Says why an app is listed when neither its name nor its project matches the search. */
+function MatchedDomain({ domain }: { domain?: string }) {
+  if (!domain) return null
+  return <p className="font-mono text-[12px] text-text-tertiary truncate max-w-[280px]" title={domain}>{domain}</p>
+}
+
 function Missing({ why }: { why: string }) {
   return <span className="text-text-tertiary" title={why} aria-label={why}>—</span>
 }
@@ -393,6 +406,7 @@ function AppCard({ app, to, health }: { app: any; to: any; health?: any }) {
         <div className="min-w-0">
           <h3 className="text-body font-semibold text-text-primary truncate" title={app.name}>{app.name}</h3>
           <p className="font-mono text-[12px] text-text-tertiary truncate">{app.projectLabel || '—'}</p>
+          <MatchedDomain domain={app.matchedDomain} />
         </div>
         <StatusBadge phase={app.phase} />
       </div>

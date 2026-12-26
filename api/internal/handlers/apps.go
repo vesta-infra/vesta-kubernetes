@@ -259,6 +259,7 @@ func (h *Handler) ListApps(c *gin.Context) {
 		return
 	}
 
+	domains := h.appDomains(c.Request.Context(), list.Items)
 	items := make([]map[string]interface{}, len(list.Items))
 	for i, item := range list.Items {
 		spec, _, _ := unstructuredNestedMap(item.Object, "spec")
@@ -267,6 +268,7 @@ func (h *Handler) ListApps(c *gin.Context) {
 		items[i] = map[string]interface{}{
 			"id":           item.GetName(),
 			"name":         item.GetName(),
+			"domains":      domains[item.GetName()],
 			"namespace":    item.GetNamespace(),
 			"project":      getNestedString(spec, "project"),
 			"environments": environments,
