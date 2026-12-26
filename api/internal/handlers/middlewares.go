@@ -178,6 +178,9 @@ func (h *Handler) UpdateMiddleware(c *gin.Context) {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "middleware not found"})
 		return
 	}
+	if h.guardsDashboard(c, name, middlewareSpecFrom(req)) {
+		return
+	}
 
 	if req.Type == "basicAuth" {
 		prepared, prepErr := h.prepareBasicAuth(c, name, req.Config)
@@ -203,6 +206,9 @@ func (h *Handler) UpdateMiddleware(c *gin.Context) {
 func (h *Handler) DeleteMiddleware(c *gin.Context) {
 	name := c.Param("name")
 
+	if h.guardsDashboard(c, name, nil) {
+		return
+	}
 	users, err := h.appsReferencingMiddleware(c, name)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})

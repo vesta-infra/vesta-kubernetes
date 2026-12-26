@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -142,6 +143,14 @@ func (r *VestaMiddlewareReconciler) namespacesReferencing(ctx context.Context, n
 				}
 			}
 		}
+	}
+
+	dashboard, err := dashboardNamespaces(ctx, r, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, ns := range dashboard {
+		set[ns] = true
 	}
 
 	out := make([]string, 0, len(set))
@@ -355,6 +364,8 @@ func (r *VestaMiddlewareReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&vestav1alpha1.VestaApp{},
 			handler.EnqueueRequestsFromMapFunc(r.middlewaresReferencedBy),
 		).
+		// The same goes for Vesta's own domain.
+		Watches(&networkingv1.Ingress{}, handler.EnqueueRequestsFromMapFunc(middlewaresOnDashboard)).
 		Complete(r)
 }
 

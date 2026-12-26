@@ -36,6 +36,7 @@ export default function UIDomainSettings() {
     onSettled: () => setConfirming(false),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['uiDomain'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboardMiddlewares'] })
       queryClient.invalidateQueries({ queryKey: ['networkSettings'] })
     },
   })

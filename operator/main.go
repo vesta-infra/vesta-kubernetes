@@ -129,6 +129,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err = (&controllers.DashboardMiddlewareReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "DashboardMiddleware")
+		os.Exit(1)
+	}
+
 	if err = (&controllers.VestaLogDrainReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),

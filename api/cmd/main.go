@@ -572,6 +572,8 @@ func main() {
 		// makes the UI unreachable except by port-forward.
 		auth.GET("/settings/ui-domain", middleware.RequireRole("admin"), h.GetUIDomain)
 		auth.PUT("/settings/ui-domain", middleware.RequireRole("admin"), h.UpdateUIDomain)
+		auth.GET("/settings/ui-domain/middlewares", middleware.RequireRole("admin"), h.GetDashboardMiddlewares)
+		auth.PUT("/settings/ui-domain/middlewares", middleware.RequireRole("admin"), h.UpdateDashboardMiddlewares)
 
 		auth.GET("/settings/ssl-providers", middleware.RequireRole("admin"), h.ListSSLProviders)
 		auth.POST("/settings/ssl-providers", middleware.RequireRole("admin"), h.CreateSSLProvider)

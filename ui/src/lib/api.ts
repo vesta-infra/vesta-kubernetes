@@ -119,6 +119,26 @@ export type UIDomainStatus = {
   addresses: string[]
 }
 
+/** A middleware that could go in front of the dashboard. */
+export type DashboardMiddleware = {
+  name: string
+  type: MiddlewareType
+  displayName: string
+  /** Why it cannot be used here; empty when it can. */
+  refusal: string
+  warnings: string[]
+  /** Why adding it may shut out whoever is asking; empty when it lets them in. */
+  lockout: string
+}
+
+export type DashboardMiddlewares = {
+  configured: boolean
+  middlewares: string[]
+  /** Saved, but not applied by the operator yet. */
+  pending: boolean
+  available: DashboardMiddleware[]
+}
+
 export type IngressClass = { name: string; default: boolean }
 
 export type PodSize = { name: string; cpu: string; memory: string; cpuLimit: string; memoryLimit: string }
@@ -1595,6 +1615,13 @@ export const api = {
   setUIDomain: (settings: UIDomainSettings) =>
     request<{ settings: UIDomainSettings; previous: UIDomainSettings; url: string }>(
       '/settings/ui-domain', { method: 'PUT', body: JSON.stringify(settings) }),
+
+  getDashboardMiddlewares: () =>
+    request<DashboardMiddlewares>('/settings/ui-domain/middlewares'),
+
+  setDashboardMiddlewares: (middlewares: string[], allowLockout: boolean) =>
+    request<{ middlewares: string[] }>(
+      '/settings/ui-domain/middlewares', { method: 'PUT', body: JSON.stringify({ middlewares, allowLockout }) }),
 
   listSSLProviders: () =>
     request<{ providers: SSLProvider[]; certManagerInstalled: boolean; default: string }>('/settings/ssl-providers'),

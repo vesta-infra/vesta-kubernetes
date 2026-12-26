@@ -661,6 +661,13 @@ revoke access.
 If you would rather manage the htpasswd data yourself, set `secretName` instead and Vesta
 leaves that Secret alone. Setting both is refused rather than silently preferring one.
 
+**Vesta's own domain** can have middlewares too: **Settings → SSL Certificates → Dashboard
+Middlewares**, for admins. They cover everything on that hostname, including git webhooks and
+CI calls to the API. `basicAuth` and `stripPrefix` are not offered there, because they would
+break signing in. If an allow list shuts you out, port-forward to the dashboard's service,
+which skips the ingress, and remove it. Only admins can edit a middleware while it is in use
+there. A separate `api.ingress` hostname is not covered; set annotations on it in Helm.
+
 Middleware is a Traefik feature. On another ingress class the middleware reports itself
 inactive with the reason, rather than accepting configuration that would never take effect.
 
