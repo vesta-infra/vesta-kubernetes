@@ -119,6 +119,11 @@ func (s *SleepSweeper) considerApp(ctx context.Context, obj map[string]interface
 	// An app already at rest has nothing to do. Checked from the spec, which is the
 	// instruction, rather than from the phase, which is an observation that lags it.
 	if desired, _ := spec["desiredState"].(string); desired == "sleeping" || desired == "stopped" {
+		// Remembered as down, or the next pass after a wake would see no transition and
+		// could put it straight back to sleep.
+		s.mu.Lock()
+		s.lastReady[name] = 0
+		s.mu.Unlock()
 		return
 	}
 

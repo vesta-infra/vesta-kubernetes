@@ -88,6 +88,7 @@ export default function AppDetailPage() {
   const [deployOpen, setDeployOpen] = useState(false)
   const deployBtnRef = useRef<HTMLButtonElement>(null)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [confirmSleep, setConfirmSleep] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteText, setDeleteText] = useState('')
   const [secretEnv, setSecretEnv] = useState('')
@@ -236,9 +237,6 @@ export default function AppDetailPage() {
   const menuItems: MenuItem[] = canMutate ? [
     { label: editing ? 'Close editor' : 'Edit', icon: 'pencil', onSelect: () => setEditing((v) => !v) },
     { label: 'Clone', icon: 'copy', onSelect: () => setShowCloneModal(true) },
-    ...(phase === 'Running' && app.spec?.sleep?.enabled
-      ? [{ label: sleepMutation.isPending ? 'Sleeping…' : 'Sleep', icon: 'moon' as const, onSelect: () => sleepMutation.mutate(), disabled: sleepMutation.isPending }]
-      : []),
     { type: 'divider' },
     ...(phase === 'Running' ? [{ label: 'Stop…', icon: 'stop' as const, danger: true, onSelect: () => setConfirmStop(true) }] : []),
     { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => { setDeleteText(''); setConfirmDelete(true) } },
@@ -277,6 +275,10 @@ export default function AppDetailPage() {
         }
         actions={
           <>
+            {/* Not tied to spec.sleep.enabled: the API sets that itself. */}
+            {canMutate && phase === 'Running' && (
+              <Button icon="moon" onClick={() => setConfirmSleep(true)}>Sleep</Button>
+            )}
             {canMutate && phase === 'Sleeping' && (
               <Button icon="sun" onClick={() => wakeMutation.mutate()} loading={wakeMutation.isPending}>
                 {wakeMutation.isPending ? 'Waking…' : 'Wake up'}
@@ -318,6 +320,29 @@ export default function AppDetailPage() {
           onClose={() => setShowCloneModal(false)}
         />
       )}
+
+      <Dialog
+        open={confirmSleep}
+        onClose={() => setConfirmSleep(false)}
+        title={`Put ${app.name} to sleep?`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmSleep(false)}>Cancel</Button>
+            <Button variant="primary" icon="moon" loading={sleepMutation.isPending} onClick={() => sleepMutation.mutate(undefined, { onSettled: () => setConfirmSleep(false) })}>Put to sleep</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-body text-text-secondary">
+          <p>This scales <span className="text-text-primary font-medium">{app.name}</span> to zero in <span className="text-text-primary font-medium">every environment</span>:</p>
+          <div className="flex flex-wrap gap-1">{appEnvironments.map((e) => <span key={e} className="chip">{e}</span>)}</div>
+          <p className="text-meta text-text-tertiary">
+            {app.spec?.sleep?.wakeOnTraffic
+              ? 'It is set to wake on the next request to its domain. You can also wake it from this page.'
+              : 'It stays down until you wake it from this page. To have visitors wake it, turn on “Wake on the next request” under Edit, Scale to zero.'}
+          </p>
+        </div>
+      </Dialog>
 
       <Dialog
         open={confirmStop}
@@ -2142,7 +2167,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
             />
             <span className="text-xs text-text-secondary">
               Allow this app to scale to zero
-              <span className="text-text-tertiary"> — on its own this only enables the Sleep and Wake buttons.</span>
+              <span className="text-text-tertiary"> — on its own this changes nothing. Choose below when it sleeps and wakes.</span>
             </span>
           </label>
 

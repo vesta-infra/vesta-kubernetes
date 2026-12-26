@@ -631,10 +631,9 @@ func (h *Handler) WakeApp(c *gin.Context) {
 	}
 
 	h.patchLifecycle(c, map[string]interface{}{
+		// spec.sleep is left alone, as when a request wakes it: an app set to sleep when idle
+		// keeps doing so.
 		"desiredState": "running",
-		// Clearing the policy as well, matching the previous behaviour: waking by hand
-		// opts the app out of scale-to-zero until it is turned back on.
-		"sleep": map[string]interface{}{"enabled": false},
 	}, "wake", "app.woken", "waking")
 }
 
@@ -647,8 +646,8 @@ func (h *Handler) StopApp(c *gin.Context) {
 
 // StartApp starts a stopped app by restoring its configured replicas.
 //
-// Unlike WakeApp this leaves spec.sleep alone: stopping is unrelated to the sleep policy,
-// and starting an app should not silently disable scale-to-zero for it.
+// Like WakeApp this leaves spec.sleep alone: starting an app should not silently disable
+// scale-to-zero for it.
 func (h *Handler) StartApp(c *gin.Context) {
 	h.patchLifecycle(c, map[string]interface{}{
 		"desiredState": "running",
