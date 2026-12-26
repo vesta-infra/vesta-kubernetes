@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 func (h *Handler) ListPodFiles(c *gin.Context) {
@@ -111,6 +112,9 @@ func (h *Handler) WritePodFile(c *gin.Context) {
 	}
 	appSpec, _, _ := unstructuredNestedMap(app.Object, "spec")
 	project := getNestedString(appSpec, "project")
+	if h.refusedIn(c, project, req.Environment, rbac.ActionSecrets) {
+		return
+	}
 	namespace := project + "-" + req.Environment
 
 	resolvedContainer, err := h.K8s.ResolveContainerName(c.Request.Context(), namespace, req.Pod, req.Container)

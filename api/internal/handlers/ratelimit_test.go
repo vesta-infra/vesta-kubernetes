@@ -18,6 +18,7 @@ const rps = "nginx.ingress.kubernetes.io/limit-rps"
 func rateLimitCall(t *testing.T, h *Handler, method, body string) (int, string) {
 	t.Helper()
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("role", "developer"); c.Set("userId", "u") })
 	r.GET("/apps/:appId/rate-limits", h.GetRateLimits)
 	r.PUT("/apps/:appId/rate-limits", h.UpdateRateLimits)
 	w := httptest.NewRecorder()

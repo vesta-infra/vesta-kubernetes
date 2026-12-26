@@ -26,8 +26,12 @@ func secretObj(ns, name string, kind corev1.SecretType, data map[string]string) 
 
 func TestBasicAuthOnNginx(t *testing.T) {
 	gate := func(managed bool, realm string) *vestav1alpha1.VestaMiddleware {
+		name := "creds"
+		if managed {
+			name = "vmw-gate-auth"
+		}
 		return mwObj("gate", vestav1alpha1.VestaMiddlewareSpec{Type: "basicAuth",
-			BasicAuth: &vestav1alpha1.BasicAuthMiddleware{SecretName: "creds", ManagedSecret: managed, Realm: realm}})
+			BasicAuth: &vestav1alpha1.BasicAuthMiddleware{SecretName: name, ManagedSecret: managed, Realm: realm}})
 	}
 	copied := func(r *VestaAppReconciler) string {
 		var s corev1.Secret
@@ -44,7 +48,7 @@ func TestBasicAuthOnNginx(t *testing.T) {
 		secret *corev1.Secret
 		want   string
 	}{
-		"managed by Vesta":      {gate(true, ""), secretObj(middlewareHomeNamespace, "creds", corev1.SecretTypeOpaque, map[string]string{"users": "a:h"}), "a:h"},
+		"managed by Vesta":      {gate(true, ""), issuedSecret("gate", "a:h"), "a:h"},
 		"the user's own":        {gate(false, ""), secretObj("shop-dev", "creds", corev1.SecretTypeOpaque, map[string]string{"whatever": "b:h"}), "b:h"},
 		"username and password": {gate(false, ""), secretObj("shop-dev", "creds", corev1.SecretTypeBasicAuth, map[string]string{"username": "c", "password": "password"}), "c:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\n"},
 		"ambiguous":             {gate(false, ""), secretObj("shop-dev", "creds", corev1.SecretTypeOpaque, map[string]string{"x": "1", "y": "2"}), ""},

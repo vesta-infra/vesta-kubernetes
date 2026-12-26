@@ -79,74 +79,11 @@ func (w *ScheduledDeploymentWorker) execute(sd db.ScheduledDeployment) {
 		spec = map[string]interface{}{}
 	}
 
-	// Determine image repository
-	repo := sd.Image
-	if repo == "" {
-		if imageSpec, ok := spec["image"].(map[string]interface{}); ok {
-			repo, _ = imageSpec["repository"].(string)
-		}
-	}
-
-	// Patch per-environment image tag (matching DeployApp pattern)
-	if sd.Environment != "" {
-		envs, _ := spec["environments"].([]interface{})
-		updated := false
-		for i, raw := range envs {
-			envMap, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			name, _ := envMap["name"].(string)
-			if name == sd.Environment {
-				envImage, _ := envMap["image"].(map[string]interface{})
-				if envImage == nil {
-					envImage = map[string]interface{}{}
-				}
-				if repo != "" {
-					envImage["repository"] = repo
-				}
-				envImage["tag"] = tag
-				envMap["image"] = envImage
-				envs[i] = envMap
-				updated = true
-				break
-			}
-		}
-		if !updated {
-			// Env entry not found — fall back to patching global image
-			imageSpec, _ := spec["image"].(map[string]interface{})
-			if imageSpec == nil {
-				imageSpec = map[string]interface{}{}
-			}
-			if repo != "" {
-				imageSpec["repository"] = repo
-			}
-			imageSpec["tag"] = tag
-			spec["image"] = imageSpec
-		} else {
-			spec["environments"] = envs
-		}
-	} else {
-		// No environment specified — patch global image
-		imageSpec, _ := spec["image"].(map[string]interface{})
-		if imageSpec == nil {
-			imageSpec = map[string]interface{}{}
-		}
-		if repo != "" {
-			imageSpec["repository"] = repo
-		}
-		imageSpec["tag"] = tag
-		spec["image"] = imageSpec
-	}
-
-	// Also update global image tag so status reflects latest
-	if repo != "" {
-		imageSpec, _ := spec["image"].(map[string]interface{})
-		if imageSpec == nil {
-			imageSpec = map[string]interface{}{}
-		}
-		imageSpec["tag"] = tag
-		spec["image"] = imageSpec
+	repo, err := applyScheduledImage(spec, sd, tag)
+	if err != nil {
+		log.Printf("[scheduler] Refused scheduled deployment %s: %v", sd.ID, err)
+		_ = w.DB.UpdateScheduledDeploymentStatus(ctx, sd.ID, "failed", err.Error())
+		return
 	}
 
 	app.Object["spec"] = spec
@@ -161,4 +98,49 @@ func (w *ScheduledDeploymentWorker) execute(sd db.ScheduledDeployment) {
 	deployed := fmt.Sprintf("%s:%s", repo, tag)
 	_ = w.DB.UpdateScheduledDeploymentStatus(ctx, sd.ID, "completed", "Deployed "+deployed)
 	log.Printf("[scheduler] Completed scheduled deployment %s", sd.ID)
+}
+
+// applyScheduledImage writes a scheduled deployment's image into an app's spec and returns
+// the repository it deploys from.
+//
+// The project is compared again here: the app may have moved since, and a deployment
+// scheduled before the API checked could name any project's app.
+func applyScheduledImage(spec map[string]interface{}, sd db.ScheduledDeployment, tag string) (string, error) {
+	if project, _ := spec["project"].(string); project != sd.ProjectID {
+		return "", fmt.Errorf("app %s is not in project %s", sd.AppID, sd.ProjectID)
+	}
+
+	repo := sd.Image
+	if repo == "" {
+		if imageSpec, ok := spec["image"].(map[string]interface{}); ok {
+			repo, _ = imageSpec["repository"].(string)
+		}
+	}
+	setImage := func(owner map[string]interface{}) {
+		image, _ := owner["image"].(map[string]interface{})
+		if image == nil {
+			image = map[string]interface{}{}
+		}
+		if repo != "" {
+			image["repository"] = repo
+		}
+		image["tag"] = tag
+		owner["image"] = image
+	}
+
+	if sd.Environment == "" {
+		setImage(spec)
+		return repo, nil
+	}
+	envs, _ := spec["environments"].([]interface{})
+	for _, raw := range envs {
+		env, _ := raw.(map[string]interface{})
+		if name, _ := env["name"].(string); env != nil && name == sd.Environment {
+			// Only this environment. spec.image is what the others fall back to, so writing
+			// it here would deploy to them too.
+			setImage(env)
+			return repo, nil
+		}
+	}
+	return "", fmt.Errorf("app %s no longer has an environment %q", sd.AppID, sd.Environment)
 }

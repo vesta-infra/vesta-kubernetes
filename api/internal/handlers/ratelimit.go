@@ -13,6 +13,7 @@ import (
 
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 // Rate limit annotation keys for common ingress controllers
@@ -190,6 +191,9 @@ func (h *Handler) UpdateRateLimits(c *gin.Context) {
 	}
 	appSpec, _, _ := unstructuredNestedMap(app.Object, "spec")
 	project := getNestedString(appSpec, "project")
+	if h.refusedIn(c, project, req.Environment, rbac.ActionWrite) {
+		return
+	}
 
 	// Build the annotations map: keep existing non-rate-limit annotations, then apply new limits
 	envs, _, _ := unstructuredNestedSlice(app.Object, "spec", "environments")

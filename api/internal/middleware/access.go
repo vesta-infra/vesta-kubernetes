@@ -29,8 +29,22 @@ const (
 // RequireAccess gates a route on an action at the scope the request addresses.
 //
 // The scope is worked out from whatever the route carries: an explicit :projectId, or an
-// :appId resolved to its project. The environment narrows it when the route names one.
+// :appId resolved to its project. An :env in the path narrows it to that environment.
+//
+// An ?environment= does not: most handlers never read it, so honouring it would let someone
+// with a role in one environment change the whole project by adding it to the URL. Here it
+// can only take access away.
 func RequireAccess(database *db.DB, resolver *scope.Resolver, action rbac.Action) gin.HandlerFunc {
+	return requireAccess(database, resolver, action, false)
+}
+
+// RequireEnvironmentAccess is RequireAccess for a route whose handler touches nothing but
+// the environment in ?environment=. A role in that environment is then enough.
+func RequireEnvironmentAccess(database *db.DB, resolver *scope.Resolver, action rbac.Action) gin.HandlerFunc {
+	return requireAccess(database, resolver, action, true)
+}
+
+func requireAccess(database *db.DB, resolver *scope.Resolver, action rbac.Action, queryIsScope bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		userID := c.GetString("userId")
 		globalRole := c.GetString("role")
@@ -64,7 +78,20 @@ func RequireAccess(database *db.DB, resolver *scope.Resolver, action rbac.Action
 			return
 		}
 
+		queried := ""
+		if environment == "" {
+			queried = c.Query("environment")
+		}
+		if queryIsScope && queried != "" {
+			environment, queried = queried, ""
+		}
+
 		role := effectiveRole(c, database, userID, globalRole, projectID, environment)
+		if queried != "" {
+			if there := effectiveRole(c, database, userID, globalRole, projectID, queried); rbac.Rank(there) < rbac.Rank(role) {
+				role, environment = there, queried
+			}
+		}
 
 		c.Set(ContextEffectiveRole, role)
 		c.Set(ContextProjectID, projectID)
@@ -81,6 +108,11 @@ func RequireAccess(database *db.DB, resolver *scope.Resolver, action rbac.Action
 
 // effectiveRole combines the user's memberships with the instance's enforcement setting.
 func effectiveRole(c *gin.Context, database *db.DB, userID, globalRole, projectID, environment string) string {
+	// Not an environment, whatever a request calls it, so nobody has a role there.
+	if rbac.ReservedEnvironment(projectID, environment) {
+		return rbac.RoleNone
+	}
+
 	// Enforcement off is the upgrade path. Existing installs have no project memberships at
 	// all -- the only way to get one was a hard-coded "owner" -- so switching this on
 	// without warning would lock every non-admin out of every project at once. While off,
@@ -109,15 +141,14 @@ func effectiveRole(c *gin.Context, database *db.DB, userID, globalRole, projectI
 
 var errAppNotFound = errors.New("app not found")
 
-// resolveScope works out which project and environment a request addresses.
+// resolveScope works out which project a request addresses, and which environment its path
+// names.
+//
+// Some routes carry the environment in the body, which middleware must not consume --
+// reading it here would leave the handler with an empty body. Those are gated at project
+// level.
 func resolveScope(c *gin.Context, resolver *scope.Resolver) (projectID, environment string, err error) {
 	environment = c.Param("env")
-	if environment == "" {
-		// Deploy-shaped routes carry the environment in the body, which middleware must
-		// not consume -- reading it here would leave the handler with an empty body. Those
-		// routes are gated at project level and check the environment in the handler.
-		environment = c.Query("environment")
-	}
 
 	if p := c.Param("projectId"); p != "" {
 		return p, environment, nil

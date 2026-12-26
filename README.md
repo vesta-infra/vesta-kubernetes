@@ -467,6 +467,10 @@ config:
   port: 3100
 ```
 
+This one ships every project's logs. Add `project: shop` to limit it to one. With project roles
+enforced, a drain takes maintainer access everywhere it reads from, and one for every project
+takes an administrator.
+
 Eight destinations: `http`, `loki`, `syslog`, `elasticsearch`, `datadog`, `s3`,
 `openobserve` and `forward`.
 
@@ -563,6 +567,9 @@ Rate limits, basic auth, IP allow lists, CORS headers and the rest are defined o
 middlewares and attached to as many app environments as you like. A middleware lives in
 `vesta-system`; the operator projects it into each namespace that uses it and withdraws it
 when the last app detaches.
+
+A middleware can belong to one project (`project: shop`, or the Project field in its form).
+Only that project's apps can then use it, including apps synced from git.
 
 ```bash
 vesta middlewares list

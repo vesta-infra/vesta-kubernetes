@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // the {SHA} htpasswd scheme, as Traefik builds it for this secret type
 	"encoding/base64"
+	stderrors "errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -121,14 +122,17 @@ func nginxAuthSecretName(middleware string) string {
 func (r *VestaAppReconciler) projectNginxAuth(ctx context.Context, mw *vestav1alpha1.VestaMiddleware, namespace string) error {
 	var htpasswd []byte
 	if auth := mw.Spec.BasicAuth; auth != nil && auth.SecretName != "" {
-		from := client.ObjectKey{Namespace: namespace, Name: auth.SecretName}
+		source := &corev1.Secret{}
+		var err error
 		if auth.ManagedSecret {
-			from.Namespace = middlewareHomeNamespace
+			source, err = managedCredentials(ctx, r, mw)
+		} else {
+			err = r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: auth.SecretName}, source)
 		}
-		var source corev1.Secret
-		if err := r.Get(ctx, from, &source); err == nil {
-			htpasswd = htpasswdFrom(&source)
-		} else if !errors.IsNotFound(err) {
+		switch {
+		case err == nil:
+			htpasswd = htpasswdFrom(source)
+		case !errors.IsNotFound(err) && !stderrors.Is(err, errNotIssuedCredentials):
 			return err
 		}
 	}

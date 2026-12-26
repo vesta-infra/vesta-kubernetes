@@ -186,7 +186,7 @@ export default function LogDrainsPage() {
                   <p className={`text-[11px] mt-1 ${drain.ready ? 'text-status-pending' : 'text-status-failed'}`}>{drain.reason}</p>
                 )}
               </div>
-              <div className="flex gap-2 shrink-0">
+              {drain.canEdit && <div className="flex gap-2 shrink-0">
                 <button onClick={() => { setEditing(drain); setCreating(false) }} className="text-xs text-text-primary hover:underline underline-offset-4">
                   Edit
                 </button>
@@ -196,7 +196,7 @@ export default function LogDrainsPage() {
                 >
                   Delete
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
         ))}

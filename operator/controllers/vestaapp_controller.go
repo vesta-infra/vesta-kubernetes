@@ -128,6 +128,12 @@ func (r *VestaAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	for _, env := range app.Spec.Environments {
+		if namespace := app.Spec.Project + "-" + env.Name; reservedNamespace(namespace) {
+			return r.updateStatusFailed(ctx, &app, fmt.Errorf("environment %q would run in %s, which is reserved", env.Name, namespace))
+		}
+	}
+
 	targetNamespaces, err := r.resolveTargetNamespaces(ctx, &app)
 	if err != nil {
 		return r.updateStatusFailed(ctx, &app, fmt.Errorf("resolve target namespaces: %w", err))
@@ -226,14 +232,17 @@ func (r *VestaAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 // resolveTargetNamespaces determines which {project}-{env} namespaces to deploy
 // into. If spec.environments is set, only those environments are targeted.
 // Otherwise all environments for the project are used with default config.
+//
+// Reserved namespaces are left out, for cleanup as much as for deploying.
 func (r *VestaAppReconciler) resolveTargetNamespaces(ctx context.Context, app *vestav1alpha1.VestaApp) ([]targetEnv, error) {
 	if len(app.Spec.Environments) > 0 {
 		targets := make([]targetEnv, 0, len(app.Spec.Environments))
 		for _, env := range app.Spec.Environments {
-			targets = append(targets, targetEnv{
-				Namespace: fmt.Sprintf("%s-%s", app.Spec.Project, env.Name),
-				Config:    env,
-			})
+			namespace := fmt.Sprintf("%s-%s", app.Spec.Project, env.Name)
+			if reservedNamespace(namespace) {
+				continue
+			}
+			targets = append(targets, targetEnv{Namespace: namespace, Config: env})
 		}
 		return targets, nil
 	}
@@ -247,8 +256,12 @@ func (r *VestaAppReconciler) resolveTargetNamespaces(ctx context.Context, app *v
 
 	targets := make([]targetEnv, 0, len(envList.Items))
 	for _, env := range envList.Items {
+		namespace := fmt.Sprintf("%s-%s", app.Spec.Project, env.Name)
+		if reservedNamespace(namespace) {
+			continue
+		}
 		targets = append(targets, targetEnv{
-			Namespace: fmt.Sprintf("%s-%s", app.Spec.Project, env.Name),
+			Namespace: namespace,
 			Config:    vestav1alpha1.AppEnvironmentConfig{Name: env.Name},
 		})
 	}
@@ -351,8 +364,9 @@ func (r *VestaAppReconciler) ensureNamespace(ctx context.Context, name string) e
 	return nil
 }
 
-// copyPullSecrets copies referenced registry secrets from vesta-system to the target namespace.
-func (r *VestaAppReconciler) copyPullSecrets(ctx context.Context, refs []corev1.LocalObjectReference, targetNS string) error {
+// copyPullSecrets copies referenced registry secrets from vesta-system to the target
+// namespace, leaving out any the project may not use.
+func (r *VestaAppReconciler) copyPullSecrets(ctx context.Context, refs []corev1.LocalObjectReference, project, targetNS string) error {
 	for _, ref := range refs {
 		// Get the source secret from vesta-system
 		src := &corev1.Secret{}
@@ -363,6 +377,19 @@ func (r *VestaAppReconciler) copyPullSecrets(ctx context.Context, refs []corev1.
 			return fmt.Errorf("get pull secret %s: %w", ref.Name, err)
 		}
 
+		refusal, err := r.pullSecretRefusal(ctx, src, project)
+		if err != nil {
+			return err
+		}
+		if refusal != "" {
+			log.FromContext(ctx).Info("pull secret not copied", "secret", ref.Name, "project", project,
+				"namespace", targetNS, "reason", refusal)
+			if err := r.withdrawPullSecret(ctx, ref.Name, targetNS); err != nil {
+				return fmt.Errorf("withdraw pull secret %s from %s: %w", ref.Name, targetNS, err)
+			}
+			continue
+		}
+
 		// Create or update in target namespace
 		dst := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
@@ -370,12 +397,12 @@ func (r *VestaAppReconciler) copyPullSecrets(ctx context.Context, refs []corev1.
 				Namespace: targetNS,
 			},
 		}
-		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, dst, func() error {
+		_, err = controllerutil.CreateOrUpdate(ctx, r.Client, dst, func() error {
 			dst.Type = src.Type
 			dst.Data = src.Data
 			dst.Labels = map[string]string{
 				"app.kubernetes.io/managed-by": "vesta-operator",
-				"kubernetes.getvesta.sh/type":  "registry-copy",
+				"kubernetes.getvesta.sh/type":  registryCopyLabel,
 			}
 			return nil
 		})
@@ -421,7 +448,7 @@ func (r *VestaAppReconciler) reconcileServiceAccount(ctx context.Context, app *v
 	addRef(target.Config.ImagePullSecrets)
 
 	// Copy secrets to the target namespace first
-	if err := r.copyPullSecrets(ctx, merged, target.Namespace); err != nil {
+	if err := r.copyPullSecrets(ctx, merged, app.Spec.Project, target.Namespace); err != nil {
 		log.FromContext(ctx).Error(err, "failed to copy pull secrets for SA", "namespace", target.Namespace)
 	}
 

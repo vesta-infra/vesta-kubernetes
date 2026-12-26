@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
@@ -39,6 +41,9 @@ func (h *Handler) DeployApp(c *gin.Context) {
 			Code:    400,
 			Message: fmt.Sprintf("environment %q not found on app %s", req.Environment, appId),
 		})
+		return
+	}
+	if h.refusedIn(c, project, req.Environment, rbac.ActionDeploy) {
 		return
 	}
 
@@ -240,6 +245,9 @@ func (h *Handler) RollbackApp(c *gin.Context) {
 		})
 		return
 	}
+	if h.refusedIn(c, project, req.Environment, rbac.ActionDeploy) {
+		return
+	}
 
 	status, _, _ := unstructuredNestedMap(existing.Object, "status")
 	history, _ := status["deploymentHistory"].([]interface{})
@@ -426,6 +434,9 @@ func (h *Handler) RestartApp(c *gin.Context) {
 		})
 		return
 	}
+	if h.refusedIn(c, project, req.Environment, rbac.ActionDeploy) {
+		return
+	}
 
 	targetNS := fmt.Sprintf("%s-%s", project, req.Environment)
 	now := models.NowRFC3339()
@@ -489,6 +500,10 @@ func (h *Handler) ScaleApp(c *gin.Context) {
 				return fmt.Errorf("name the environment to scale: this app has %d (%s)", len(names), strings.Join(names, ", "))
 			}
 			req.Environment = names[0]
+		}
+		if !h.roleAllowsIn(c, project, req.Environment, rbac.ActionDeploy) {
+			refusal = http.StatusForbidden
+			return stderrors.New(environmentRefusal(project, req.Environment, rbac.ActionDeploy))
 		}
 
 		found := false
@@ -611,6 +626,9 @@ func (h *Handler) patchLifecycle(c *gin.Context, spec map[string]interface{}, ve
 
 // SleepApp puts an app to sleep (scales to zero).
 func (h *Handler) SleepApp(c *gin.Context) {
+	if refusedWith(c, h.checkApp(c, c.Param("appId"), rbac.ActionDeploy)) {
+		return
+	}
 	h.patchLifecycle(c, map[string]interface{}{
 		"desiredState": "sleeping",
 		// desiredState is what actually holds the app at zero. spec.sleep stays the
@@ -623,6 +641,9 @@ func (h *Handler) SleepApp(c *gin.Context) {
 
 // WakeApp wakes an app from sleep.
 func (h *Handler) WakeApp(c *gin.Context) {
+	if refusedWith(c, h.checkApp(c, c.Param("appId"), rbac.ActionDeploy)) {
+		return
+	}
 	// Tell the sweeper, or it may decide on its next pass that this app has seen no traffic
 	// and sleep it straight back -- the request that woke it is usually the only traffic in
 	// the window.
@@ -639,6 +660,9 @@ func (h *Handler) WakeApp(c *gin.Context) {
 
 // StopApp stops an app by scaling to zero replicas.
 func (h *Handler) StopApp(c *gin.Context) {
+	if refusedWith(c, h.checkApp(c, c.Param("appId"), rbac.ActionDeploy)) {
+		return
+	}
 	h.patchLifecycle(c, map[string]interface{}{
 		"desiredState": "stopped",
 	}, "stop", "app.stopped", "stopped")
@@ -649,6 +673,9 @@ func (h *Handler) StopApp(c *gin.Context) {
 // Like WakeApp this leaves spec.sleep alone: starting an app should not silently disable
 // scale-to-zero for it.
 func (h *Handler) StartApp(c *gin.Context) {
+	if refusedWith(c, h.checkApp(c, c.Param("appId"), rbac.ActionDeploy)) {
+		return
+	}
 	h.patchLifecycle(c, map[string]interface{}{
 		"desiredState": "running",
 	}, "start", "app.started", "starting")
@@ -675,6 +702,9 @@ func (h *Handler) TriggerCronJob(c *gin.Context) {
 
 	spec, _, _ := unstructuredNestedMap(existing.Object, "spec")
 	project := getNestedString(spec, "project")
+	if h.refusedIn(c, project, req.Environment, rbac.ActionDeploy) {
+		return
+	}
 	targetNS := fmt.Sprintf("%s-%s", project, req.Environment)
 
 	fullCronJobName := fmt.Sprintf("%s-%s", appId, cronJobName)

@@ -38,6 +38,7 @@ func releasedApp(t *testing.T) *unstructured.Unstructured {
 
 func rollback(h *Handler, body string) *httptest.ResponseRecorder {
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("role", "developer"); c.Set("userId", "u") })
 	r.POST("/apps/:appId/rollback", h.RollbackApp)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/apps/web/rollback", strings.NewReader(body)))

@@ -6,8 +6,9 @@ import { api } from '../lib/api'
 // meaning: Traefik runs middlewares in sequence, so an allow list placed after a basic-auth
 // check prompts strangers for a password before rejecting them. Hence the explicit
 // up/down controls rather than a set of checkboxes.
-export default function MiddlewareAttachSection({ appId, environments, role }: {
+export default function MiddlewareAttachSection({ appId, project, environments, role }: {
   appId: string
+  project: string
   environments: string[]
   role: string
 }) {
@@ -49,7 +50,10 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
   })
 
   const all = available?.middlewares ?? []
-  const unattached = all.filter(m => !attached.includes(m.name))
+  // One limited to another project, app or environment is refused by the server.
+  const usable = all.filter(m =>
+    (!m.project || m.project === project) && (!m.app || m.app === appId) && (!m.environment || m.environment === env))
+  const unattached = usable.filter(m => !attached.includes(m.name))
 
   function move(index: number, delta: number) {
     const target = index + delta
@@ -138,9 +142,9 @@ export default function MiddlewareAttachSection({ appId, environments, role }: {
         </select>
       )}
 
-      {canEdit && all.length === 0 && (
+      {canEdit && usable.length === 0 && attached.length === 0 && (
         <p className="text-[10px] text-text-tertiary">
-          No middlewares defined yet. Create one under Middlewares in the sidebar.
+          No middlewares for this app yet. Create one under Middlewares in the sidebar.
         </p>
       )}
 

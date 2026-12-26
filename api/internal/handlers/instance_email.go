@@ -23,7 +23,7 @@ type instanceEmailRequest struct {
 	Password *string `json:"password"`
 }
 
-// systemEmailSource says where system mail is sent from: "instance", "project" or "none".
+// systemEmailSource says where system mail is sent from: "instance" or "none".
 func (h *Handler) systemEmailSource(c *gin.Context) (string, *services.EmailSettings, error) {
 	saved, err := h.InstanceEmail.Get(c.Request.Context())
 	if err != nil {
@@ -31,13 +31,6 @@ func (h *Handler) systemEmailSource(c *gin.Context) (string, *services.EmailSett
 	}
 	if saved != nil {
 		return "instance", saved, nil
-	}
-	has, err := h.DB.HasEmailChannel()
-	if err != nil {
-		return "", nil, err
-	}
-	if has {
-		return "project", nil, nil
 	}
 	return "none", nil, nil
 }

@@ -108,6 +108,7 @@ func (l *configLab) call(fn gin.HandlerFunc, body string) (int, configSourceStat
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/", strings.NewReader(body))
+	c.Set("role", "admin")
 	c.Params = gin.Params{{Key: "projectId", Value: l.project}, {Key: "sourceId", Value: l.id}}
 	fn(c)
 	var s configSourceStatus
@@ -248,6 +249,28 @@ func TestConfigSync(t *testing.T) {
 			t.Errorf("%s: %s %q", commit, s.Status, s.Error)
 		}
 	}
+	// A middleware limited to another project, on an app that exists and on a new one. One
+	// limited to this project, or already attached before it was limited, is fine.
+	for name, project := range map[string]string{"theirs": "other", "ours": l.project} {
+		if _, err := h.K8s.CreateResource(context.Background(), k8s.VestaMiddlewareGVR, vestaSystemNS,
+			clusterObj(vestaV1, "VestaMiddleware", vestaSystemNS, name, obj{"spec": obj{"project": project}}).Object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, commit := range []string{"api: {ingress: {middlewares: [theirs]}}", "new: {environments: [{name: dev, ingress: {middlewares: [theirs]}}]}"} {
+		l.repo.commit(commit)
+		if _, s := l.call(h.SyncConfigSource, ``); s.Status != "error" || !strings.Contains(s.Error, `"theirs" cannot be used here`) {
+			t.Errorf("%s: %s %q", commit, s.Status, s.Error)
+		}
+	}
+	l.want("an app with another project's middleware", l.spec("api")+l.spec("new"), "!theirs", "missing")
+	l.set("api", func(s map[string]interface{}) { s["ingress"] = obj{"middlewares": []interface{}{"theirs"}} })
+	l.repo.commit("web: {environments: [{name: prod, replicas: 9}]}", "api: {image: {repository: api2}, ingress: {middlewares: [ours, theirs]}}")
+	if _, s := l.call(h.SyncConfigSource, ``); s.Status != "synced" {
+		t.Errorf("a middleware the app already had: %s %q", s.Status, s.Error)
+	}
+	l.want("the middlewares", l.spec("api"), "ours", "theirs")
+
 	l.want("the other project's app", l.spec("taken"), `"project":"other"`, "!image")
 
 	// Approved while looking at an older commit.

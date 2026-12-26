@@ -256,6 +256,10 @@ func (h *Handler) ImportProject(c *gin.Context) {
 		projectID = req.As
 	}
 
+	if refusedWith(c, checkReserved(projectID, specEnvironmentNames(payload.Project.Spec)...)) {
+		return
+	}
+
 	// Every key is checked before anything is written, so a bad bundle is one 400 naming
 	// every offender rather than a half-created project.
 	if err := validatePayloadSecretKeys(payload); err != nil {

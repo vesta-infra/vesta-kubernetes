@@ -13,8 +13,9 @@ export interface LogDrain {
   environment?: string
   enabled: boolean
   excludeApps?: string[]
-  /** Carries secret references, never values. */
+  /** Carries secret references, never values. Empty unless canEdit. */
   config: Record<string, any>
+  canEdit: boolean
   ready: boolean
   reason?: string
   scope?: string
@@ -53,7 +54,9 @@ export interface Middleware {
   project?: string
   app?: string
   environment?: string
+  /** Empty unless canEdit. */
   config: Record<string, any>
+  canEdit: boolean
   ready: boolean
   reason?: string
   appliedCount: number
@@ -72,6 +75,8 @@ export interface MiddlewarePayload {
   displayName?: string
   description?: string
   project?: string
+  app?: string
+  environment?: string
   config?: Record<string, any>
   /** For type "raw": a middleware pasted as YAML or JSON, parsed server-side. */
   configRaw?: string
@@ -666,7 +671,7 @@ export interface SecurityPosture {
 
 export interface InstanceEmail {
   /** Where password resets and invites are sent from now. */
-  source: 'instance' | 'project' | 'none'
+  source: 'instance' | 'none'
   settings: { host: string; port: string; username: string; from: string; hasPassword: boolean } | null
 }
 

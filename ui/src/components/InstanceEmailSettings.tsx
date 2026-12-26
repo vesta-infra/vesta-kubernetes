@@ -6,8 +6,7 @@ import { Spinner } from './ui'
 
 const STATUS = {
   instance: 'Password resets and invites are sent from this server.',
-  project: "Not set. Password resets and invites are using a project's email channel for now.",
-  none: 'Not set. Nobody can reset a forgotten password, and invites are not emailed.',
+  none: "Not set. Nobody can reset a forgotten password, and invites are not emailed. A project's email channel is not used for these, because its members could read them.",
 }
 
 const EMPTY = { host: '', port: '587', username: '', from: '' }
@@ -92,7 +91,7 @@ export default function InstanceEmailSettings() {
           {saved && (
             <button
               type="button"
-              onClick={() => { if (window.confirm('Remove the mail server? Password resets and invites will stop unless a project has an email channel.')) remove.mutate() }}
+              onClick={() => { if (window.confirm('Remove the mail server? Password resets and invites will stop being emailed.')) remove.mutate() }}
               disabled={remove.isPending}
               className="btn-ghost text-xs"
             >

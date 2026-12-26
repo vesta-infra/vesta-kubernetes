@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"log"
 	"net/http"
 
@@ -165,8 +167,30 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	}
 
 	spec, _, _ := unstructuredNestedMap(existing.Object, "spec")
+	if spec == nil {
+		spec = map[string]interface{}{}
+	}
+	before, err := splitProjectSpec(spec)
+	if refusedWith(c, err) {
+		return
+	}
+	quotaBefore, err := json.Marshal(spec["quota"])
+	if refusedWith(c, err) {
+		return
+	}
 	for k, v := range patch {
 		spec[k] = v
+	}
+	if _, set := patch["environments"]; set {
+		if refusedWith(c, checkReserved(projectID, specEnvironmentNames(spec)...)) {
+			return
+		}
+	}
+	if refusedWith(c, h.checkQuotaChange(c, projectID, quotaBefore, spec["quota"])) {
+		return
+	}
+	if refusedWith(c, h.checkProjectChanges(c, projectID, before, spec)) {
+		return
 	}
 	existing.Object["spec"] = spec
 
@@ -181,8 +205,54 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	h.auditLog(c, "update_project", "project", projectID, projectID, projectID, "", nil)
 }
 
+// splitProjectSpec is splitAppSpec for a project, without what no environment is affected by.
+func splitProjectSpec(spec map[string]interface{}) (appSpecParts, error) {
+	reaching := make(map[string]interface{}, len(spec))
+	for k, v := range spec {
+		if k != "displayName" && k != "team" {
+			reaching[k] = v
+		}
+	}
+	return splitAppSpec(reaching)
+}
+
+// checkProjectChanges refuses an update that reaches an environment the caller may not
+// change. Most of a project applies to all of them: pull secrets, network isolation, and
+// the labels every app gets.
+func (h *Handler) checkProjectChanges(c *gin.Context, project string, before appSpecParts, spec map[string]interface{}) error {
+	after, err := splitProjectSpec(spec)
+	if err != nil {
+		return err
+	}
+	names, _ := changedEnvironments(before, after)
+	if before.shared != after.shared {
+		names = append(sortedKeys(before.environments), names...)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return h.checkEnvironments(c, project, names, rbac.ActionWrite)
+}
+
+// checkQuotaChange asks the same of the project's quota as the route that sets one
+// environment's: it is the limit those are cut from, so it cannot be easier to change.
+func (h *Handler) checkQuotaChange(c *gin.Context, project string, before []byte, quota interface{}) error {
+	after, err := json.Marshal(quota)
+	if err != nil || bytes.Equal(before, after) {
+		return err
+	}
+	if !h.roleAllowsIn(c, project, "", rbac.ActionAdmin) {
+		return errRefused{http.StatusForbidden, "insufficient permissions: changing the quota needs " + rbac.RequiredRole(rbac.ActionAdmin) + " on " + project}
+	}
+	return h.checkEnvironments(c, project, nil, rbac.ActionAdmin)
+}
+
 func (h *Handler) DeleteProject(c *gin.Context) {
 	projectID := c.Param("projectId")
+
+	if refusedWith(c, h.checkEnvironments(c, projectID, nil, rbac.ActionWrite)) {
+		return
+	}
 
 	if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaProjectGVR, vestaSystemNS, projectID); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})

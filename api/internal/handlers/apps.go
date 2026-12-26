@@ -10,6 +10,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
@@ -115,6 +116,14 @@ func (h *Handler) CreateApp(c *gin.Context) {
 		return
 	}
 
+	environments := make([]string, 0, len(req.Environments))
+	for _, e := range req.Environments {
+		environments = append(environments, e.Name)
+	}
+	if refusedWith(c, h.checkEnvironments(c, projectID, environments, rbac.ActionWrite)) {
+		return
+	}
+
 	// Port names must be unique -- Kubernetes rejects duplicates in the operator's
 	// reconcile loop, where the caller would never see the reason.
 	if err := validateServicePorts(req.Service, "service"); err != nil {
@@ -187,6 +196,9 @@ func (h *Handler) CreateApp(c *gin.Context) {
 	}
 	if req.Ingress != nil {
 		spec["ingress"] = req.Ingress
+	}
+	if refusedWith(c, h.checkAttached(c.Request.Context(), nil, req.Name, spec)) {
+		return
 	}
 	if req.Cronjobs != nil {
 		cronjobs := make([]interface{}, len(req.Cronjobs))
@@ -369,6 +381,16 @@ func (h *Handler) UpdateApp(c *gin.Context) {
 			spec = make(map[string]interface{})
 		}
 
+		if err := h.checkAppMove(c, patch, spec); err != nil {
+			return err
+		}
+		before, err := splitAppSpec(spec)
+		if err != nil {
+			return err
+		}
+		project := getNestedString(spec, "project")
+		attached := middlewaresOf(appID, spec)
+
 		if err := validateIngressCertAnnotations(patch, spec); err != nil {
 			return errInvalidIngress{err}
 		}
@@ -424,6 +446,13 @@ func (h *Handler) UpdateApp(c *gin.Context) {
 			}
 		}
 
+		if err := h.checkEnvironmentChanges(c, project, before, spec); err != nil {
+			return err
+		}
+		if err := h.checkAttached(c.Request.Context(), attached, appID, spec); err != nil {
+			return err
+		}
+
 		existing.Object["spec"] = spec
 
 		result, err := h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, existing)
@@ -446,8 +475,18 @@ func (h *Handler) UpdateApp(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: invalid.Error()})
 			return
 		}
+		var refused errRefused
+		if stderrors.As(err, &refused) {
+			refusedWith(c, refused)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return
+	}
+
+	if _, set := patch["project"]; set && h.Scope != nil {
+		// Again: a request during the update may have cached the project it just left.
+		h.Scope.Invalidate(appID)
 	}
 
 	c.JSON(http.StatusOK, gin.H{"id": resultName, "name": resultName})
@@ -488,6 +527,10 @@ func (h *Handler) DeleteApp(c *gin.Context) {
 	// request against a project the app no longer belongs to.
 	if h.Scope != nil {
 		h.Scope.Invalidate(appID)
+	}
+
+	if refusedWith(c, h.checkApp(c, appID, rbac.ActionWrite)) {
+		return
 	}
 
 	// Resolve project for notification before deleting
@@ -543,8 +586,15 @@ func (h *Handler) CloneApp(c *gin.Context) {
 
 	spec, _, _ := unstructuredNestedMap(existing.Object, "spec")
 	project := getNestedString(spec, "project")
-	if req.Project != "" {
+	if req.Project != "" && req.Project != project {
+		if refusedWith(c, h.mayAddApps(c, req.Project)) {
+			return
+		}
 		project = req.Project
+	}
+	// The copy lists the same environments, in whichever project it goes to.
+	if refusedWith(c, h.checkEnvironments(c, project, specEnvironmentNames(spec), rbac.ActionWrite)) {
+		return
 	}
 
 	// Deep copy spec for the new app

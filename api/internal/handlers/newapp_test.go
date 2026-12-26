@@ -15,6 +15,7 @@ import (
 func appCall(t *testing.T, h *Handler, path, body string) {
 	t.Helper()
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("role", "developer"); c.Set("userId", "u") })
 	r.POST("/projects/:projectId/apps", h.CreateApp)
 	r.POST("/projects/:projectId/environments/:env/clone", h.CloneEnvironment)
 	r.POST("/apps/:appId/clone", h.CloneApp)

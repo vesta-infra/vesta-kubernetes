@@ -7,12 +7,14 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 // Managed add-ons.
@@ -101,6 +103,14 @@ func (h *Handler) CreateAddon(c *gin.Context) {
 		return
 	}
 
+	var environments []string
+	if req.Environment != "" {
+		environments = []string{req.Environment}
+	}
+	if refusedWith(c, h.checkEnvironments(c, projectID, environments, rbac.ActionWrite)) {
+		return
+	}
+
 	spec := map[string]interface{}{
 		"type":    req.Type,
 		"project": projectID,
@@ -157,6 +167,24 @@ func (h *Handler) DeleteAddon(c *gin.Context) {
 	if c.Query("force") != "true" {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400,
 			Message: "deleting an add-on removes a running datastore; repeat with ?force=true"})
+		return
+	}
+
+	addon, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaAddonGVR, vestaSystemNS, name)
+	if err != nil && !errors.IsNotFound(err) {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		return
+	}
+	// Add-ons are addressed by name alone, and the route only checked the project in the URL.
+	if err != nil || addon.GetLabels()["kubernetes.getvesta.sh/project"] != projectID {
+		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "add-on not found"})
+		return
+	}
+	var environments []string
+	if pinned, _, _ := unstructured.NestedString(addon.Object, "spec", "environment"); pinned != "" {
+		environments = []string{pinned}
+	}
+	if refusedWith(c, h.checkEnvironments(c, projectID, environments, rbac.ActionWrite)) {
 		return
 	}
 
@@ -252,6 +280,11 @@ func (h *Handler) BindAddon(c *gin.Context) {
 			binding["environments"] = envs
 		}
 
+		listed, _ := binding["environments"].([]interface{})
+		if err := h.checkSecretBinding(c, spec, listed, rbac.ActionWrite); err != nil {
+			return err
+		}
+
 		runtimeSpec["secrets"] = append(secrets, binding)
 		spec["runtime"] = runtimeSpec
 		app.Object["spec"] = spec
@@ -259,8 +292,7 @@ func (h *Handler) BindAddon(c *gin.Context) {
 		_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, app)
 		return err
 	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	if refusedWith(c, err) {
 		return
 	}
 
@@ -296,6 +328,10 @@ func (h *Handler) UnbindAddon(c *gin.Context) {
 			m, _ := entry.(map[string]interface{})
 			ref, _ := m["secretRef"].(map[string]interface{})
 			if getNestedString(ref, "name") == secretName {
+				listed, _ := m["environments"].([]interface{})
+				if err := h.checkSecretBinding(c, spec, listed, rbac.ActionWrite); err != nil {
+					return err
+				}
 				continue
 			}
 			kept = append(kept, entry)
@@ -308,8 +344,7 @@ func (h *Handler) UnbindAddon(c *gin.Context) {
 		_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, app)
 		return err
 	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+	if refusedWith(c, err) {
 		return
 	}
 

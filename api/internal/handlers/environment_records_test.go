@@ -68,6 +68,9 @@ func newEnvHandler(t *testing.T, objects ...runtime.Object) *Handler {
 			k8s.VestaAppGVR:         "VestaAppList",
 			k8s.VestaSecretGVR:      "VestaSecretList",
 			k8s.VestaSecretStoreGVR: "VestaSecretStoreList",
+			k8s.VestaLogDrainGVR:    "VestaLogDrainList",
+			k8s.VestaMiddlewareGVR:  "VestaMiddlewareList",
+			k8s.IngressGVR:          "IngressList",
 		}, objects...)
 	return &Handler{K8s: &k8s.Client{Dynamic: client}, DB: database, Notifier: services.NewNotifier(database)}
 }
@@ -75,6 +78,7 @@ func newEnvHandler(t *testing.T, objects ...runtime.Object) *Handler {
 func call(t *testing.T, h *Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("role", "developer"); c.Set("userId", "u") })
 	r.POST("/projects/:projectId/environments", h.CreateEnvironment)
 	r.PUT("/projects/:projectId/environments/:env", h.UpdateEnvironment)
 	r.DELETE("/projects/:projectId/environments/:env", h.DeleteEnvironment)

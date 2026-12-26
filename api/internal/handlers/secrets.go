@@ -718,6 +718,10 @@ func (h *Handler) UpdateSharedSecret(c *gin.Context) {
 		return
 	}
 
+	if refusedWith(c, h.checkSharedSecret(c, projectID, name, list.Items)) {
+		return
+	}
+
 	updated := 0
 	for _, item := range list.Items {
 		if item.GetName() != name {
@@ -783,9 +787,16 @@ func (h *Handler) RevealSharedSecret(c *gin.Context) {
 
 	// Values Vesta holds are the same in every environment, so any copy will do. Values from
 	// a store can differ, so the caller may say which one.
+	// Only from an environment whose secrets they may see, though: the copies are separate
+	// objects, and one can have been given values of its own.
 	environment := c.Query("environment")
+	hidden := ""
 	for _, item := range list.Items {
 		if item.GetName() != name || (environment != "" && item.GetNamespace() != projectID+"-"+environment) {
+			continue
+		}
+		if env := strings.TrimPrefix(item.GetNamespace(), projectID+"-"); !h.roleAllowsIn(c, projectID, env, rbac.ActionSecrets) {
+			hidden = env
 			continue
 		}
 		values, err := h.revealedValues(c.Request.Context(), &item)
@@ -809,6 +820,10 @@ func (h *Handler) RevealSharedSecret(c *gin.Context) {
 		return
 	}
 
+	if hidden != "" {
+		c.JSON(http.StatusForbidden, models.ErrorResponse{Code: 403, Message: environmentRefusal(projectID, hidden, rbac.ActionSecrets)})
+		return
+	}
 	c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "shared secret not found"})
 }
 
@@ -864,6 +879,10 @@ func (h *Handler) CreateSharedSecret(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: fmt.Sprintf("project has no environment %q", env)})
 			return
 		}
+	}
+
+	if refusedWith(c, h.checkEnvironments(c, projectID, environments, rbac.ActionSecrets)) {
+		return
 	}
 
 	data := make(map[string]interface{}, len(req.Data))
@@ -1028,6 +1047,10 @@ func (h *Handler) DeleteSharedSecret(c *gin.Context) {
 		return
 	}
 
+	if refusedWith(c, h.checkSharedSecret(c, projectID, name, list.Items)) {
+		return
+	}
+
 	deleted := 0
 	for _, item := range list.Items {
 		if item.GetName() == name {
@@ -1072,6 +1095,10 @@ func (h *Handler) BindSharedSecret(c *gin.Context) {
 		runtime = map[string]interface{}{}
 	}
 
+	if h.refusedIn(c, getNestedString(spec, "project"), req.Environment, rbac.ActionSecrets) {
+		return
+	}
+
 	secrets, _ := runtime["secrets"].([]interface{})
 
 	// Check if already bound for this environment
@@ -1080,6 +1107,12 @@ func (h *Handler) BindSharedSecret(c *gin.Context) {
 			if ref, ok := sm["secretRef"].(map[string]interface{}); ok {
 				if ref["name"] == req.Name {
 					envs, _ := sm["environments"].([]interface{})
+					if len(envs) == 0 {
+						// No list means all of them. Starting one would take the secret away
+						// from every other environment.
+						c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: "shared secret already bound to every environment"})
+						return
+					}
 					for _, e := range envs {
 						if e == req.Environment {
 							c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: "shared secret already bound to this environment"})
@@ -1150,9 +1183,16 @@ func (h *Handler) UnbindSharedSecret(c *gin.Context) {
 			if ref, ok := sm["secretRef"].(map[string]interface{}); ok {
 				if ref["name"] == name {
 					found = true
+					envs, _ := sm["environments"].([]interface{})
+					leaves := envs // where the app loses the secret; an empty list is everywhere
+					if env != "" && len(envs) > 0 {
+						leaves = []interface{}{env}
+					}
+					if refusedWith(c, h.checkSecretBinding(c, spec, leaves, rbac.ActionSecrets)) {
+						return
+					}
 					if env != "" {
 						// Remove only the specified environment
-						envs, _ := sm["environments"].([]interface{})
 						newEnvs := make([]interface{}, 0, len(envs))
 						for _, e := range envs {
 							if e != env {

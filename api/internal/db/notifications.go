@@ -153,32 +153,3 @@ func (d *DB) ListNotificationHistory(projectID string, limit int) ([]Notificatio
 	}
 	return items, rows.Err()
 }
-
-// GetAnyEmailChannel returns the first enabled email notification channel across all projects.
-// Used for system-level emails like password resets.
-func (d *DB) GetAnyEmailChannel() (*NotificationChannel, error) {
-	var ch NotificationChannel
-	err := d.QueryRow(
-		`SELECT id, project_id, name, type, config, events, enabled, created_at, updated_at
-		 FROM notification_channels
-		 WHERE type = 'email' AND enabled = true
-		 ORDER BY created_at LIMIT 1`,
-	).Scan(&ch.ID, &ch.ProjectID, &ch.Name, &ch.Type, &ch.Config,
-		pq.Array(&ch.Events), &ch.Enabled, &ch.CreatedAt, &ch.UpdatedAt)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &ch, nil
-}
-
-// HasEmailChannel reports whether any enabled email notification channel exists.
-func (d *DB) HasEmailChannel() (bool, error) {
-	var exists bool
-	err := d.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM notification_channels WHERE type = 'email' AND enabled = true)`,
-	).Scan(&exists)
-	return exists, err
-}
