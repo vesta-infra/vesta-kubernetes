@@ -1,10 +1,12 @@
 package controllers
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	vestav1alpha1 "kubernetes.getvesta.sh/operator/api/v1alpha1"
 )
@@ -181,9 +183,68 @@ end
 `
 }
 
+const matchNothing = "    Match_Regex           ^" + drainTagPrefix + "\\.$^\n"
+
+// checkDrainText refuses a value that would be read as configuration. The file is lines of
+// "key value" shared by every drain, so a line break starts a setting or a whole section of
+// the author's choosing, and ${NAME} is replaced by the collector, which holds the
+// credentials of all of them. The API makes the same check, in handlers/logdrains.go.
+func checkDrainText(spec vestav1alpha1.VestaLogDrainSpec) error {
+	spec.DisplayName, spec.Description = "", "" // not written to the file
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	var values interface{}
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return err
+	}
+	var check func(v interface{}) error
+	check = func(v interface{}) error {
+		switch v := v.(type) {
+		case string:
+			if strings.ContainsFunc(v, unicode.IsControl) || strings.Contains(v, "${") {
+				return fmt.Errorf("a setting contains a line break or ${, which is not allowed")
+			}
+		case []interface{}:
+			for _, item := range v {
+				if err := check(item); err != nil {
+					return err
+				}
+			}
+		case map[string]interface{}:
+			for key, item := range v {
+				if err := check(key); err != nil {
+					return err
+				}
+				if err := check(item); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(values); err != nil {
+		return err
+	}
+	// Names go into the pattern that decides whose logs are sent, where * means any.
+	for _, part := range append(scopeProjects(spec), spec.App, spec.Environment) {
+		if strings.ContainsAny(part, "*. ") {
+			return fmt.Errorf("%q is not the name of a project, app or environment", part)
+		}
+	}
+	return nil
+}
+
 // matchFor turns a drain's resolved scope into the Match or Match_Regex line for its OUTPUT.
 func matchFor(target DrainTarget) string {
 	app := strings.TrimSpace(target.Drain.Spec.App)
+
+	// Limited to projects that have no environment to read from yet. Without this it would
+	// look like a drain with no limits at all, and ship everybody's logs.
+	if len(target.Namespaces) == 0 && len(scopeProjects(target.Drain.Spec)) > 0 {
+		return matchNothing
+	}
 
 	// The common case: everything, with nothing opting out.
 	if len(target.Namespaces) == 0 && app == "" && len(target.ExcludedApps) == 0 {
@@ -247,7 +308,7 @@ func matchRegexExcluding(target DrainTarget) string {
 	if len(included) == 0 {
 		// Every app in scope opted out. Match nothing rather than fall back to matching
 		// everything, which is what an empty alternation would do.
-		return fmt.Sprintf("    Match_Regex           ^%s\\.$^\n", drainTagPrefix)
+		return matchNothing
 	}
 
 	return fmt.Sprintf("    Match_Regex           ^%s\\.(%s)$\n",
@@ -258,6 +319,10 @@ func matchRegexExcluding(target DrainTarget) string {
 func renderOutput(target DrainTarget) (string, error) {
 	spec := target.Drain.Spec
 	var b strings.Builder
+
+	if err := checkDrainText(spec); err != nil {
+		return "", err
+	}
 
 	b.WriteString(fmt.Sprintf("# %s (%s)\n", target.Drain.Name, describeScope(spec)))
 	b.WriteString("[OUTPUT]\n")

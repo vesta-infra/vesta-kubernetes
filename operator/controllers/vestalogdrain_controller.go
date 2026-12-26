@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -151,6 +153,11 @@ func (r *VestaLogDrainReconciler) resolveTargets(ctx context.Context, drains []v
 			// Only a drain with an exclusion needs the full list: the Match has to
 			// enumerate what remains, since Fluent Bit cannot express "everything except".
 			for _, pair := range allApps {
+				ns, _, _ := strings.Cut(pair, "/")
+				// scopeCovers goes by prefix, which takes "shop-extra" for part of "shop".
+				if len(scopeProjects(d.Spec)) > 0 && !slices.Contains(target.Namespaces, ns) {
+					continue
+				}
 				if scopeCovers(d.Spec, pair) {
 					target.IncludedApps = append(target.IncludedApps, pair)
 				}
@@ -256,7 +263,9 @@ func (r *VestaLogDrainReconciler) namespacesForScope(ctx context.Context, spec v
 	if spec.Environment != "" {
 		out := make([]string, 0, len(projects))
 		for _, project := range projects {
-			out = append(out, project+"-"+spec.Environment)
+			if namespace := project + "-" + spec.Environment; !reservedNamespace(namespace) {
+				out = append(out, namespace)
+			}
 		}
 		sort.Strings(out)
 		return out
@@ -275,8 +284,24 @@ func (r *VestaLogDrainReconciler) namespacesForScope(ctx context.Context, spec v
 			// records rather than like a failure here.
 			return nil
 		}
+		names := make([]string, 0, len(envs.Items))
 		for _, env := range envs.Items {
-			out = append(out, project+"-"+env.Name)
+			names = append(names, env.Name)
+		}
+		// Only one project can own the record called "dev". Another that has a dev of its
+		// own says so only in its own list.
+		var record vestav1alpha1.VestaProject
+		err := r.Get(ctx, client.ObjectKey{Namespace: drainHomeNamespace, Name: project}, &record)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil
+		}
+		for _, env := range record.Spec.Environments {
+			names = append(names, env.Name)
+		}
+		for _, name := range names {
+			if namespace := project + "-" + name; !reservedNamespace(namespace) && !slices.Contains(out, namespace) {
+				out = append(out, namespace)
+			}
 		}
 	}
 	sort.Strings(out)
@@ -289,7 +314,9 @@ func (r *VestaLogDrainReconciler) namespacesForApp(ctx context.Context, app *ves
 	if len(app.Spec.Environments) > 0 {
 		out := make([]string, 0, len(app.Spec.Environments))
 		for _, env := range app.Spec.Environments {
-			out = append(out, app.Spec.Project+"-"+env.Name)
+			if namespace := app.Spec.Project + "-" + env.Name; !reservedNamespace(namespace) {
+				out = append(out, namespace)
+			}
 		}
 		return out
 	}
@@ -302,7 +329,9 @@ func (r *VestaLogDrainReconciler) namespacesForApp(ctx context.Context, app *ves
 	}
 	out := make([]string, 0, len(envs.Items))
 	for _, env := range envs.Items {
-		out = append(out, app.Spec.Project+"-"+env.Name)
+		if namespace := app.Spec.Project + "-" + env.Name; !reservedNamespace(namespace) {
+			out = append(out, namespace)
+		}
 	}
 	return out
 }

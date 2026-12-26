@@ -394,37 +394,19 @@ func (n *Notifier) sendEmail(ch db.NotificationChannel, event NotificationEvent)
 	return sendMail(cfg, cfg.To, []byte(msg))
 }
 
-// systemEmail returns the mail server for Vesta's own mail: the instance's settings, or
-// failing those the first project email channel, which is all there was before the instance
-// had settings of its own. Nil means neither exists.
+// systemEmail returns the mail server for Vesta's own mail, or nil when none is set.
 //
-// Settings that are saved but unusable are an error, not a reason to fall back: quietly
-// sending from another address would hide the problem from whoever saved them.
+// Never a project's email channel, which is what this used to fall back to. Reset codes and
+// invites let whoever reads them into the account, and a project's mail server is chosen by
+// its members.
 func (n *Notifier) systemEmail(ctx context.Context) (*emailConfig, error) {
-	if n.instance != nil {
-		if cfg, err := n.instance.config(ctx); err != nil || cfg != nil {
-			return cfg, err
-		}
-	}
-	ch, err := n.db.GetAnyEmailChannel()
-	if err != nil {
-		return nil, fmt.Errorf("failed to look up email channel: %w", err)
-	}
-	if ch == nil {
+	if n.instance == nil {
 		return nil, nil
 	}
-	var cfg emailConfig
-	if err := json.Unmarshal(ch.Config, &cfg); err != nil {
-		return nil, fmt.Errorf("invalid email config: %w", err)
-	}
-	if cfg.SMTPHost == "" {
-		return nil, fmt.Errorf("email channel SMTP host is empty")
-	}
-	return &cfg, nil
+	return n.instance.config(ctx)
 }
 
-// SendInstanceTestEmail sends a test through the instance's own settings only, so a pass
-// never comes from a project channel standing in for them.
+// SendInstanceTestEmail sends a test through the instance's own settings.
 func (n *Notifier) SendInstanceTestEmail(toEmail string) error {
 	if n.instance == nil {
 		return fmt.Errorf("instance email is not configured")

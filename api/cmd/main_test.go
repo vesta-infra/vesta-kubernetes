@@ -178,6 +178,32 @@ func TestEveryScopedRouteCarriesAGate(t *testing.T) {
 	}
 }
 
+// A role in one environment opens these routes, so each handler must touch nothing outside
+// ?environment=. Check that before adding one here.
+func TestOnlyEnvironmentRoutesTakeTheirScopeFromTheQuery(t *testing.T) {
+	want := map[string]bool{}
+	for _, path := range []string{
+		"/apps/:appId/cronjobs/status", "/apps/:appId/files", "/apps/:appId/files/read", "/apps/:appId/rate-limits",
+		"/apps/:appId/middlewares", "/apps/:appId/diagnostics", "/apps/:appId/logs", "/apps/:appId/logs/ws",
+		"/apps/:appId/exec", "/apps/:appId/metrics", "/apps/:appId/metrics/prometheus",
+		"/projects/:projectId/addons/:name/credentials", "/projects/:projectId/addons/:name/pods",
+		"/projects/:projectId/addons/:name/logs", "/projects/:projectId/addons/:name/logs/ws",
+		"/projects/:projectId/addons/:name/exec",
+	} {
+		want["GET /api/v1"+path] = true
+	}
+	gate := regexp.MustCompile(`can\w+Env\b|RequireEnvironmentAccess`)
+	for route, line := range registeredAuthRoutes(t) {
+		if got := gate.MatchString(line); got != want[route] {
+			t.Errorf("%s: takes its scope from the query = %v, want %v", route, got, want[route])
+		}
+		delete(want, route)
+	}
+	for route := range want {
+		t.Errorf("%s is not registered", route)
+	}
+}
+
 // registeredAuthRoutes reads main.go for every "METHOD /api/v1/path" registered on the
 // authenticated group, with the source line that registers it. Read as text for the same
 // reason as TestEveryScopedRouteCarriesAGate: the full router cannot be built without a

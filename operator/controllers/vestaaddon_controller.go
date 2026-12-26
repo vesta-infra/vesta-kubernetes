@@ -66,6 +66,10 @@ func (r *VestaAddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
+	if namespace := addon.Spec.Project + "-" + addon.Spec.Environment; reservedNamespace(namespace) {
+		return ctrl.Result{}, r.setStatus(ctx, &addon, false, "cannot run in "+namespace+": the namespace is reserved", nil)
+	}
+
 	namespaces, err := r.targetNamespaces(ctx, &addon)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -120,7 +124,9 @@ func (r *VestaAddonReconciler) targetNamespaces(ctx context.Context, addon *vest
 
 	out := make([]string, 0, len(envs.Items))
 	for _, e := range envs.Items {
-		out = append(out, fmt.Sprintf("%s-%s", addon.Spec.Project, e.Name))
+		if namespace := fmt.Sprintf("%s-%s", addon.Spec.Project, e.Name); !reservedNamespace(namespace) {
+			out = append(out, namespace)
+		}
 	}
 	sort.Strings(out)
 	return out, nil

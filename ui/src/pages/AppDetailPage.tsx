@@ -20,16 +20,12 @@ import {
   TechValue, type MenuItem,
 } from '../components/ui'
 import { exactTime, imageTag, timeAgo } from '../lib/status'
+import { CLUSTER_ISSUER_ANNOTATION, environmentToSave, type EnvironmentForm } from '../lib/appEnvironments'
 
 const TAB_LABELS: Record<string, string> = {
   overview: 'Overview', builds: 'Builds', secrets: 'Secrets', cronjobs: 'CronJobs', logs: 'Logs',
   terminal: 'Terminal', metrics: 'Metrics', files: 'Files', schedule: 'Schedule',
 }
-
-// The cert-manager annotation that used to be the only way to pick an issuer. It is now
-// owned by the provider selector: the operator stamps it last, so a copy left in the raw
-// annotation map would be silently ignored rather than honoured.
-const CLUSTER_ISSUER_ANNOTATION = 'cert-manager.io/cluster-issuer'
 
 // The domain → port-name map in force for an environment: its own, else the app-level one.
 // The operator never merges the two -- an environment map replaces the app's -- so neither
@@ -88,6 +84,7 @@ export default function AppDetailPage() {
   const [deployOpen, setDeployOpen] = useState(false)
   const deployBtnRef = useRef<HTMLButtonElement>(null)
   const [confirmStop, setConfirmStop] = useState(false)
+  const [confirmSleep, setConfirmSleep] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteText, setDeleteText] = useState('')
   const [secretEnv, setSecretEnv] = useState('')
@@ -236,9 +233,6 @@ export default function AppDetailPage() {
   const menuItems: MenuItem[] = canMutate ? [
     { label: editing ? 'Close editor' : 'Edit', icon: 'pencil', onSelect: () => setEditing((v) => !v) },
     { label: 'Clone', icon: 'copy', onSelect: () => setShowCloneModal(true) },
-    ...(phase === 'Running' && app.spec?.sleep?.enabled
-      ? [{ label: sleepMutation.isPending ? 'Sleeping…' : 'Sleep', icon: 'moon' as const, onSelect: () => sleepMutation.mutate(), disabled: sleepMutation.isPending }]
-      : []),
     { type: 'divider' },
     ...(phase === 'Running' ? [{ label: 'Stop…', icon: 'stop' as const, danger: true, onSelect: () => setConfirmStop(true) }] : []),
     { label: 'Delete…', icon: 'trash', danger: true, onSelect: () => { setDeleteText(''); setConfirmDelete(true) } },
@@ -277,6 +271,10 @@ export default function AppDetailPage() {
         }
         actions={
           <>
+            {/* Not tied to spec.sleep.enabled: the API sets that itself. */}
+            {canMutate && phase === 'Running' && (
+              <Button icon="moon" onClick={() => setConfirmSleep(true)}>Sleep</Button>
+            )}
             {canMutate && phase === 'Sleeping' && (
               <Button icon="sun" onClick={() => wakeMutation.mutate()} loading={wakeMutation.isPending}>
                 {wakeMutation.isPending ? 'Waking…' : 'Wake up'}
@@ -318,6 +316,29 @@ export default function AppDetailPage() {
           onClose={() => setShowCloneModal(false)}
         />
       )}
+
+      <Dialog
+        open={confirmSleep}
+        onClose={() => setConfirmSleep(false)}
+        title={`Put ${app.name} to sleep?`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmSleep(false)}>Cancel</Button>
+            <Button variant="primary" icon="moon" loading={sleepMutation.isPending} onClick={() => sleepMutation.mutate(undefined, { onSettled: () => setConfirmSleep(false) })}>Put to sleep</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-body text-text-secondary">
+          <p>This scales <span className="text-text-primary font-medium">{app.name}</span> to zero in <span className="text-text-primary font-medium">every environment</span>:</p>
+          <div className="flex flex-wrap gap-1">{appEnvironments.map((e) => <span key={e} className="chip">{e}</span>)}</div>
+          <p className="text-meta text-text-tertiary">
+            {app.spec?.sleep?.wakeOnTraffic
+              ? 'It is set to wake on the next request to its domain. You can also wake it from this page.'
+              : 'It stays down until you wake it from this page. To have visitors wake it, turn on “Wake on the next request” under Edit, Scale to zero.'}
+          </p>
+        </div>
+      </Dialog>
 
       <Dialog
         open={confirmStop}
@@ -554,7 +575,7 @@ export default function AppDetailPage() {
 
             {appEnvironments.length > 0 && (
               <section className="panel p-5">
-                <MiddlewareAttachSection appId={appId!} environments={appEnvironments} role={role} />
+                <MiddlewareAttachSection appId={appId!} project={projectId ?? ''} environments={appEnvironments} role={role} />
               </section>
             )}
 
@@ -1169,8 +1190,8 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
 
   // Per-environment config
   const rawEnvs = app.environments || app.spec?.environments || []
-  const [envConfigs, setEnvConfigs] = useState<Record<string, { replicas: number; podSize: string; autoscaleEnabled: boolean; minReplicas: number; maxReplicas: number; targetCPU: number; imageRepo: string; imageTag: string; cpuRequest: string; cpuLimit: string; memoryRequest: string; memoryLimit: string; domains: string[]; tls: boolean; clusterIssuer: string; redirectDomains: string[]; redirectTarget: string; domainPorts: Record<string, string>; domainPortsTouched: boolean }>>(() => {
-    const configs: Record<string, any> = {}
+  const [envConfigs, setEnvConfigs] = useState<Record<string, EnvironmentForm>>(() => {
+    const configs: Record<string, EnvironmentForm> = {}
     for (const e of rawEnvs) {
       const env = typeof e === 'string' ? { name: e } : e
       const envDomains = env.ingress?.domains || (env.ingress?.domain ? [env.ingress.domain] : [])
@@ -1180,7 +1201,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
         autoscaleEnabled: env.autoscale?.enabled || false,
         minReplicas: env.autoscale?.minReplicas || 1,
         maxReplicas: env.autoscale?.maxReplicas || 5,
-        targetCPU: env.autoscale?.metrics?.[0]?.targetAverageUtilization || env.autoscale?.targetCPU || 80,
+        targetCPU: env.autoscale?.metrics?.find((m: any) => m.type === 'cpu')?.targetAverageUtilization || 80,
         imageRepo: env.image?.repository || '',
         // Seed the tag a deploy pinned to this environment — submitting the form
         // rewrites spec.environments, so an empty value here would drop the tag
@@ -1191,7 +1212,8 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
         memoryRequest: env.resources?.requests?.memory || '',
         memoryLimit: env.resources?.limits?.memory || '',
         domains: envDomains,
-        tls: env.ingress?.tls || false,
+        // Inherited from the app when the environment does not say, so show what is in force.
+        tls: env.ingress?.tls ?? existingTls,
         // Same legacy path as the app level: a raw annotation was the only way to vary
         // the issuer per environment before this selector existed.
         clusterIssuer: env.ingress?.clusterIssuer
@@ -1209,6 +1231,8 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
     }
     return configs
   })
+  // As first shown, to tell on saving what was edited.
+  const [loadedEnvConfigs] = useState(envConfigs)
 
   // The ports each environment's Service is built from: its own override, else the ports
   // in this form. Ports without a name cannot be chosen, since domainPorts refers by name.
@@ -1330,7 +1354,11 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
     const validVolumes = volumes.filter(v => v.name && v.mountPath && v.claimName).map(v => ({
       name: v.name,
       mountPath: v.mountPath,
-      persistentVolumeClaim: { claimName: v.claimName },
+      persistentVolumeClaim: {
+        // The size is not shown here, but belongs to the claim.
+        ...app.spec?.runtime?.volumes?.find((old: any) => old.persistentVolumeClaim?.claimName === v.claimName)?.persistentVolumeClaim,
+        claimName: v.claimName,
+      },
     }))
 
     // Runtime & Service — carry forward existing runtime fields not managed by the form
@@ -1408,88 +1436,18 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
         periodSeconds: parseInt(hcPeriod) || 10,
         timeoutSeconds: parseInt(hcTimeout) || 1,
         failureThreshold: parseInt(hcFailureThreshold) || 3,
+        ...(app.spec?.healthCheck?.successThreshold && { successThreshold: app.spec.healthCheck.successThreshold }),
       }
     } else {
       patch.healthCheck = null
     }
 
     // Environments
-    const envArray = Object.entries(envConfigs).map(([name, cfg]) => {
-      const env: any = { name, replicas: cfg.replicas }
-      if (cfg.autoscaleEnabled) {
-        env.autoscale = {
-          enabled: true,
-          minReplicas: cfg.minReplicas,
-          maxReplicas: cfg.maxReplicas,
-          metrics: [{ type: 'cpu', targetAverageUtilization: cfg.targetCPU }],
-        }
-      }
-      if (cfg.podSize) {
-        env.resources = { size: cfg.podSize }
-      } else if (cfg.cpuRequest || cfg.cpuLimit || cfg.memoryRequest || cfg.memoryLimit) {
-        env.resources = {
-          ...(cfg.cpuRequest || cfg.memoryRequest ? {
-            requests: {
-              ...(cfg.cpuRequest && { cpu: cfg.cpuRequest }),
-              ...(cfg.memoryRequest && { memory: cfg.memoryRequest }),
-            }
-          } : {}),
-          ...(cfg.cpuLimit || cfg.memoryLimit ? {
-            limits: {
-              ...(cfg.cpuLimit && { cpu: cfg.cpuLimit }),
-              ...(cfg.memoryLimit && { memory: cfg.memoryLimit }),
-            }
-          } : {}),
-        }
-      }
-      if (cfg.imageRepo || cfg.imageTag) {
-        env.image = {
-          ...(cfg.imageRepo && { repository: cfg.imageRepo }),
-          ...(cfg.imageTag && { tag: cfg.imageTag }),
-        }
-      } else {
-        // Explicit null clears the override; omitting the key makes the backend
-        // keep whatever tag is currently deployed to this environment.
-        env.image = null
-      }
-      const filteredDomains = cfg.domains.filter(d => d.trim())
-      const filteredRedirectDomains = cfg.redirectDomains.filter(d => d.trim())
-      if (filteredDomains.length > 0 || filteredRedirectDomains.length > 0) {
-        const envAnns = { ...(env.ingress?.annotations || {}) }
-        delete envAnns[CLUSTER_ISSUER_ANNOTATION]
-        env.ingress = {
-          // Spread what is already there first, the same as the app-level branch below.
-          // This form renders only some of an ingress: rebuilding it from those fields
-          // dropped everything else, which is how attaching a middleware and then editing
-          // anything about the app silently detached it. The API preserves omitted fields
-          // too, but a client should not depend on that to avoid destroying its own data.
-          ...(env.ingress || {}),
-          ...(filteredDomains.length > 0 && { domains: filteredDomains }),
-          tls: cfg.tls,
-          // Explicit null means "inherit the app-level provider", which is distinct from
-          // omitting the key — the API preserves omitted fields.
-          clusterIssuer: cfg.clusterIssuer || null,
-          ...(Object.keys(envAnns).length > 0 && { annotations: envAnns }),
-          ...(filteredRedirectDomains.length > 0 && { redirectDomains: filteredRedirectDomains }),
-          ...(cfg.redirectTarget.trim() && { redirectTarget: cfg.redirectTarget.trim() }),
-        }
-        if (cfg.domainPortsTouched) {
-          // Only the listed domains, so a removed or renamed domain does not leave a stale
-          // entry behind. Null clears the map, so every domain is back on the default port.
-          const dp = Object.fromEntries(filteredDomains
-            .map(d => [d.trim(), cfg.domainPorts[d] || ''])
-            .filter(([, v]) => v))
-          env.ingress.domainPorts = Object.keys(dp).length > 0 ? dp : null
-        }
-      } else if (env.ingress?.middlewares?.length) {
-        // No domains, so nothing to route -- but keep the middleware attachment rather than
-        // discarding it. Removing the last domain is not a request to detach middlewares,
-        // and re-adding one should not mean wiring them up again.
-        env.ingress = { middlewares: env.ingress.middlewares }
-      } else {
-        env.ingress = null
-      }
-      return env
+    const envArray = rawEnvs.map((e: any) => {
+      const stored = typeof e === 'string' ? { name: e } : e
+      const form = envConfigs[stored.name]
+      // One added since the form was opened is not in it, and stays as it is.
+      return form ? environmentToSave(stored, loadedEnvConfigs[stored.name], form) : stored
     })
     if (envArray.length > 0) {
       patch.environments = envArray
@@ -1500,8 +1458,11 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
     labels.forEach(l => { if (l.key) customLabels[l.key] = l.value })
     const customAnnotations: Record<string, string> = {}
     annotations.forEach(a => { if (a.key) customAnnotations[a.key] = a.value })
-    if (Object.keys(customLabels).length > 0 || Object.keys(customAnnotations).length > 0) {
+    // Pod and container overrides live here too and are not shown.
+    const { labels: _labels, annotations: _annotations, ...otherCustomConfig } = app.spec?.customConfig || {}
+    if (app.spec?.customConfig || Object.keys(customLabels).length > 0 || Object.keys(customAnnotations).length > 0) {
       patch.customConfig = {
+        ...otherCustomConfig,
         ...(Object.keys(customLabels).length > 0 && { labels: customLabels }),
         ...(Object.keys(customAnnotations).length > 0 && { annotations: customAnnotations }),
       }
@@ -1509,7 +1470,12 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
 
     // Git source
     if (gitRepo) {
+      const { host, connectionId } = app.spec?.git || {}
+      const sameRepo = gitRepo === app.spec?.git?.repository && gitProvider === (app.spec?.git?.provider || 'github')
       patch.git = {
+        // Which server and credentials it is read with. Another repository may need others.
+        ...(sameRepo && host && { host }),
+        ...(sameRepo && connectionId && { connectionId }),
         provider: gitProvider,
         repository: gitRepo,
         branch: gitBranch || 'main',
@@ -2142,7 +2108,7 @@ function EditAppForm({ appId, app, onClose }: { appId: string; app: any; onClose
             />
             <span className="text-xs text-text-secondary">
               Allow this app to scale to zero
-              <span className="text-text-tertiary"> — on its own this only enables the Sleep and Wake buttons.</span>
+              <span className="text-text-tertiary"> — on its own this changes nothing. Choose below when it sleeps and wakes.</span>
             </span>
           </label>
 

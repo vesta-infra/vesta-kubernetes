@@ -134,9 +134,6 @@ func (a *secretAccess) may(o *unstructured.Unstructured, action rbac.Action) boo
 	if project == "" || !inProject {
 		return false // nothing to check a role against
 	}
-	if o.GetLabels()["kubernetes.getvesta.sh/shared"] == "true" {
-		env = "" // a shared secret is the project's, whichever environment its copy is in
-	}
 	key := project + "/" + env
 	role, known := a.roles[key]
 	if !known {

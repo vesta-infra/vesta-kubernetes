@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 // drainTypes are the destinations the operator knows how to render. Listed here as well as
@@ -118,7 +121,10 @@ func (h *Handler) ListLogDrains(c *gin.Context) {
 	project := c.Query("project")
 	out := make([]map[string]interface{}, 0, len(list.Items))
 	for i := range list.Items {
-		item := logDrainToResponse(&list.Items[i])
+		item, visible := h.drainFor(c, &list.Items[i])
+		if !visible {
+			continue
+		}
 		if project != "" && !drainCoversProject(item, project) {
 			continue
 		}
@@ -136,7 +142,126 @@ func (h *Handler) GetLogDrain(c *gin.Context) {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "log drain not found"})
 		return
 	}
-	c.JSON(http.StatusOK, logDrainToResponse(obj))
+	item, visible := h.drainFor(c, obj)
+	if !visible {
+		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "log drain not found"})
+		return
+	}
+	c.JSON(http.StatusOK, item)
+}
+
+// Who may do what with a log drain.
+//
+// The routes name a drain and not whose logs it sends, so no gate on them can check it. A
+// drain copies logs to a server its author chooses: setting one up takes write access
+// everywhere it reads from.
+
+// drainScope is the projects a drain covers, none meaning all of them, and the environment
+// it is limited to. Read from a spec as stored, so it is what the operator will act on.
+func drainScope(spec map[string]interface{}) (projects []string, environment string) {
+	if single := getNestedString(spec, "project"); single != "" {
+		projects = append(projects, single)
+	}
+	return append(projects, toStringSlice(spec["projects"])...), getNestedString(spec, "environment")
+}
+
+func (h *Handler) checkDrain(c *gin.Context, spec map[string]interface{}) error {
+	projects, environment := drainScope(spec)
+	// Nobody is a member of "every project", so with roles enforced this leaves admins.
+	if len(projects) == 0 && !h.roleAllowsIn(c, "", "", rbac.ActionWrite) {
+		return errRefused{http.StatusForbidden, "a log drain with no project sends the logs of every project, which takes an administrator: choose a project"}
+	}
+	for _, project := range projects {
+		if environment != "" {
+			if err := h.checkEnvironments(c, project, []string{environment}, rbac.ActionWrite); err != nil {
+				return err
+			}
+			continue
+		}
+		// The project as well as its environments, since it covers ones added later.
+		if !h.roleAllowsIn(c, project, "", rbac.ActionWrite) {
+			return errRefused{http.StatusForbidden, "insufficient permissions: this needs " + rbac.RequiredRole(rbac.ActionWrite) + " on " + project}
+		}
+		if err := h.checkEnvironments(c, project, nil, rbac.ActionWrite); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkDrainNames makes sure a new scope names things that exist. They become part of the
+// pattern that decides whose logs are sent, where * would mean anybody's.
+func (h *Handler) checkDrainNames(c *gin.Context, spec map[string]interface{}) error {
+	projects, environment := drainScope(spec)
+	for _, project := range projects {
+		record, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaProjectGVR, vestaSystemNS, project)
+		if apierrors.IsNotFound(err) {
+			return errRefused{http.StatusBadRequest, fmt.Sprintf("there is no project called %q", project)}
+		}
+		if err != nil {
+			return err
+		}
+		projectSpec, _, _ := unstructuredNestedMap(record.Object, "spec")
+		if environment != "" && !slices.Contains(specEnvironmentNames(projectSpec), environment) {
+			return errRefused{http.StatusBadRequest, fmt.Sprintf("%s has no environment called %q", project, environment)}
+		}
+	}
+	if app := getNestedString(spec, "app"); app != "" && !dnsName.MatchString(app) {
+		return errRefused{http.StatusBadRequest, fmt.Sprintf("%q is not the name of an app", app)}
+	}
+	return nil
+}
+
+// drainFor is a drain as the caller may see it, and whether they may at all. One that covers
+// every project concerns everybody. The settings are only for those who may change them: a
+// URL or a header can hold a token.
+func (h *Handler) drainFor(c *gin.Context, obj *unstructured.Unstructured) (map[string]interface{}, bool) {
+	item := logDrainToResponse(obj)
+	spec, _, _ := unstructuredNestedMap(obj.Object, "spec")
+	canEdit := h.checkDrain(c, spec) == nil
+	if canEdit {
+		return item, true
+	}
+	item["canEdit"] = false
+	item["config"] = map[string]interface{}{}
+
+	projects, environment := drainScope(spec)
+	for _, project := range projects {
+		if h.roleAllowsIn(c, project, environment, rbac.ActionRead) {
+			return item, true
+		}
+	}
+	return item, len(projects) == 0
+}
+
+// existingDrain finds the drain a change is for, answering the request itself when there is
+// none or the caller may not change it.
+func (h *Handler) existingDrain(c *gin.Context) (*unstructured.Unstructured, bool) {
+	obj, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaLogDrainGVR, vestaSystemNS, c.Param("name"))
+	if err != nil && !apierrors.IsNotFound(err) {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		return nil, false
+	}
+	if err == nil {
+		if _, visible := h.drainFor(c, obj); visible {
+			spec, _, _ := unstructuredNestedMap(obj.Object, "spec")
+			return obj, !refusedWith(c, h.checkDrain(c, spec))
+		}
+	}
+	c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "log drain not found"})
+	return nil, false
+}
+
+// limitToAppsProject gives a drain for one app that app's project. App names are unique, but
+// one can be used again elsewhere, and the drain would follow the name.
+func (h *Handler) limitToAppsProject(ctx context.Context, req *logDrainRequest) {
+	if projects, _ := drainScope(logDrainSpecFrom(*req)); req.App == "" || len(projects) > 0 {
+		return
+	}
+	if app, err := h.K8s.GetResource(ctx, k8s.VestaAppGVR, vestaSystemNS, req.App); err == nil {
+		spec, _, _ := unstructuredNestedMap(app.Object, "spec")
+		req.Project = getNestedString(spec, "project")
+	}
 }
 
 func (h *Handler) CreateLogDrain(c *gin.Context) {
@@ -156,13 +281,31 @@ func (h *Handler) CreateLogDrain(c *gin.Context) {
 			Message: "name must be lowercase letters, digits and dashes, starting and ending with a letter or digit"})
 		return
 	}
+	if strings.Contains(req.Name, "--") {
+		// The collector gets credentials under the drain's name, where "a--b" and "a-b" are
+		// the same: one of them would be sent the other's.
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "name cannot have two dashes in a row"})
+		return
+	}
 	if err := validateLogDrain(req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
 
+	h.limitToAppsProject(c.Request.Context(), &req)
+	if refusedWith(c, h.checkDrain(c, logDrainSpecFrom(req))) || refusedWith(c, h.checkDrainNames(c, logDrainSpecFrom(req))) {
+		return
+	}
+
 	if _, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaLogDrainGVR, vestaSystemNS, req.Name); err == nil {
 		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: "a log drain with that name already exists"})
+		return
+	}
+
+	// Left behind by an earlier drain of this name, perhaps somebody else's. Storing keeps
+	// what is there, which would send it to this drain's server.
+	if err := h.deleteDrainSecret(c.Request.Context(), req.Name); err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "failed to remove old credentials: " + err.Error()})
 		return
 	}
 
@@ -211,9 +354,13 @@ func (h *Handler) UpdateLogDrain(c *gin.Context) {
 		return
 	}
 
-	obj, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaLogDrainGVR, vestaSystemNS, name)
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "log drain not found"})
+	// Both what it sends now and what it would send.
+	obj, ok := h.existingDrain(c)
+	if !ok {
+		return
+	}
+	h.limitToAppsProject(c.Request.Context(), &req)
+	if refusedWith(c, h.checkDrain(c, logDrainSpecFrom(req))) || refusedWith(c, h.checkDrainNames(c, logDrainSpecFrom(req))) {
 		return
 	}
 
@@ -235,6 +382,9 @@ func (h *Handler) UpdateLogDrain(c *gin.Context) {
 
 func (h *Handler) DeleteLogDrain(c *gin.Context) {
 	name := c.Param("name")
+	if _, ok := h.existingDrain(c); !ok {
+		return
+	}
 	if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaLogDrainGVR, vestaSystemNS, name); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "failed to delete log drain: " + err.Error()})
 		return
@@ -357,6 +507,25 @@ func (r *logDrainRequest) resolveRaw() error {
 	return nil
 }
 
+// plainDrainText reports whether settings can go in the collector's configuration as they
+// are. It is lines of "key value" shared by every drain, so a line break would add settings
+// or sections of the caller's own, and ${NAME} would be replaced with any drain's credential.
+func plainDrainText(v interface{}) bool {
+	switch v := v.(type) {
+	case string:
+		return !strings.ContainsFunc(v, unicode.IsControl) && !strings.Contains(v, "${")
+	case []interface{}:
+		return !slices.ContainsFunc(v, func(item interface{}) bool { return !plainDrainText(item) })
+	case map[string]interface{}:
+		for key, item := range v {
+			if !plainDrainText(key) || !plainDrainText(item) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func validateLogDrain(req logDrainRequest) error {
 	if !drainTypes[req.Type] {
 		valid := make([]string, 0, len(drainTypes))
@@ -374,6 +543,10 @@ func validateLogDrain(req logDrainRequest) error {
 	// there is no way to resolve which environments are meant.
 	if req.Environment != "" && req.Project == "" && len(req.Projects) == 0 {
 		return fmt.Errorf("environment requires a project")
+	}
+
+	if !plainDrainText(req.Config) {
+		return fmt.Errorf("a setting contains a line break or ${, which is not allowed")
 	}
 
 	switch req.Type {
@@ -494,6 +667,7 @@ func logDrainToResponse(obj *unstructured.Unstructured) map[string]interface{} {
 	out := map[string]interface{}{
 		"name":        name,
 		"type":        drainType,
+		"canEdit":     true,
 		"displayName": spec["displayName"],
 		"description": spec["description"],
 		"project":     spec["project"],

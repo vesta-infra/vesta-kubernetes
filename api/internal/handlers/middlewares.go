@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 // middlewareTypes are the types the operator knows how to compile. Keeping the list here
@@ -64,10 +65,19 @@ func (h *Handler) ListMiddlewares(c *gin.Context) {
 		return
 	}
 
+	uses, err := h.middlewareUses(c.Request.Context())
+	if refusedWith(c, err) {
+		return
+	}
+	dashboard := h.dashboardGuards(c.Request.Context())
+
 	project := c.Query("project")
 	out := make([]map[string]interface{}, 0, len(list.Items))
 	for i := range list.Items {
-		item := middlewareToResponse(&list.Items[i])
+		item, visible := h.middlewareFor(c, &list.Items[i], uses, dashboard)
+		if !visible {
+			continue
+		}
 		// A middleware scoped to one project is not offered to another. An unscoped one
 		// is platform-wide and always listed.
 		if project != "" {
@@ -90,7 +100,16 @@ func (h *Handler) GetMiddleware(c *gin.Context) {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "middleware not found"})
 		return
 	}
-	c.JSON(http.StatusOK, middlewareToResponse(obj))
+	uses, err := h.middlewareUses(c.Request.Context())
+	if refusedWith(c, err) {
+		return
+	}
+	item, visible := h.middlewareFor(c, obj, uses, h.dashboardGuards(c.Request.Context()))
+	if !visible {
+		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "middleware not found"})
+		return
+	}
+	c.JSON(http.StatusOK, item)
 }
 
 func (h *Handler) CreateMiddleware(c *gin.Context) {
@@ -113,6 +132,12 @@ func (h *Handler) CreateMiddleware(c *gin.Context) {
 	}
 	if err := validateMiddlewarePayload(req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
+	}
+
+	// An app can name a middleware that does not exist yet, and creating it changes that app.
+	uses, err := h.middlewareUses(c.Request.Context())
+	if refusedWith(c, err) || refusedWith(c, h.checkMiddleware(c, middlewareSpecFrom(req), uses[req.Name])) {
 		return
 	}
 
@@ -173,9 +198,13 @@ func (h *Handler) UpdateMiddleware(c *gin.Context) {
 		return
 	}
 
-	obj, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaMiddlewareGVR, vestaSystemNS, name)
-	if err != nil {
-		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "middleware not found"})
+	// Both the project it belongs to now and the one it would.
+	obj, uses, ok := h.existingMiddleware(c)
+	if !ok || refusedWith(c, h.checkMiddleware(c, middlewareSpecFrom(req), uses)) {
+		return
+	}
+	stored, _, _ := unstructuredNestedMap(obj.Object, "spec")
+	if refusedWith(c, checkNewLimits(stored, middlewareSpecFrom(req), uses)) {
 		return
 	}
 	if h.guardsDashboard(c, name, middlewareSpecFrom(req)) {
@@ -206,14 +235,18 @@ func (h *Handler) UpdateMiddleware(c *gin.Context) {
 func (h *Handler) DeleteMiddleware(c *gin.Context) {
 	name := c.Param("name")
 
-	if h.guardsDashboard(c, name, nil) {
+	_, uses, ok := h.existingMiddleware(c)
+	if !ok || h.guardsDashboard(c, name, nil) {
 		return
 	}
-	users, err := h.appsReferencingMiddleware(c, name)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
-		return
+	users := make([]string, 0, len(uses))
+	for _, use := range uses {
+		if use.environment == "" {
+			use.environment = "every environment"
+		}
+		users = append(users, use.app+"/"+use.environment)
 	}
+	sort.Strings(users)
 	if len(users) > 0 && c.Query("force") != "true" {
 		c.JSON(http.StatusConflict, gin.H{
 			"code":       409,
@@ -309,6 +342,14 @@ func (h *Handler) UpdateAppMiddlewares(c *gin.Context) {
 		return
 	}
 
+	project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
+	if h.refusedIn(c, project, req.Environment, rbac.ActionWrite) {
+		return
+	}
+
+	appSpec, _, _ := unstructuredNestedMap(app.Object, "spec")
+	attached := middlewaresOf(appID, appSpec)
+
 	envs, _, _ := unstructuredNestedSlice(app.Object, "spec", "environments")
 	found := false
 	for _, e := range envs {
@@ -349,42 +390,16 @@ func (h *Handler) UpdateAppMiddlewares(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "failed to update app: " + err.Error()})
 		return
 	}
+	appSpec, _, _ = unstructuredNestedMap(app.Object, "spec")
+	if refusedWith(c, h.checkAttached(c.Request.Context(), attached, appID, appSpec)) {
+		return
+	}
 	if _, err := h.K8s.UpdateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, app); err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "failed to update app: " + err.Error()})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "middlewares updated", "middlewares": req.Middlewares})
-}
-
-func (h *Handler) appsReferencingMiddleware(c *gin.Context, name string) ([]string, error) {
-	apps, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, "")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list apps: %w", err)
-	}
-
-	var users []string
-	for i := range apps.Items {
-		app := apps.Items[i].Object
-		appName, _, _ := unstructured.NestedString(app, "metadata", "name")
-		envs, _, _ := unstructuredNestedSlice(app, "spec", "environments")
-		for _, e := range envs {
-			em, ok := e.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			envName, _ := em["name"].(string)
-			names, _ := resolveMiddlewaresForEnv(app, envName)
-			for _, ref := range names {
-				if ref == name {
-					users = append(users, appName+"/"+envName)
-					break
-				}
-			}
-		}
-	}
-	sort.Strings(users)
-	return users, nil
 }
 
 // resolveMiddlewaresForEnv mirrors the operator's resolution exactly: a per-environment
@@ -484,6 +499,11 @@ func validateMiddlewarePayload(req middlewareRequest) error {
 		if hasUsers && strings.TrimSpace(secretName) != "" {
 			// Silently preferring one would make the other look applied when it is not.
 			return fmt.Errorf("set either users or secretName, not both")
+		}
+		if managed, set := req.Config["managedSecret"]; set && managed != false && !hasUsers {
+			// The operator copies a managed Secret out of Vesta's own namespace, so a
+			// caller who could set this could ask for the platform's keys.
+			return fmt.Errorf("managedSecret is set by Vesta: send users to have it manage the credentials, leaving a password blank to keep it")
 		}
 		if hasUsers {
 			if _, ok := users.([]interface{}); !ok {
@@ -604,6 +624,7 @@ func middlewareToResponse(obj *unstructured.Unstructured) map[string]interface{}
 		"app":          spec["app"],
 		"environment":  spec["environment"],
 		"config":       config,
+		"canEdit":      true,
 		"ready":        false,
 		"reason":       "",
 		"appliedCount": 0,
@@ -626,7 +647,10 @@ func (h *Handler) prepareBasicAuth(c *gin.Context, name string, config map[strin
 	raw, hasUsers := config["users"]
 	if !hasUsers {
 		// A Secret the caller manages. Nothing to hash, nothing to own.
-		return config, nil
+		secretName, _ := config["secretName"].(string)
+		out := map[string]interface{}{"secretName": strings.TrimSpace(secretName)}
+		copyBasicAuthOptions(out, config)
+		return out, nil
 	}
 
 	entries, _ := raw.([]interface{})
@@ -686,13 +710,19 @@ func basicAuthConfigFor(middlewareName string, usernames []string, submitted map
 		"managedSecret": true,
 		"users":         names,
 	}
+	copyBasicAuthOptions(out, submitted)
+	return out
+}
+
+// copyBasicAuthOptions carries over the settings a caller may choose, whoever manages the
+// credentials.
+func copyBasicAuthOptions(out, submitted map[string]interface{}) {
 	if realm, ok := submitted["realm"].(string); ok && realm != "" {
 		out["realm"] = realm
 	}
 	if removeHeader, ok := submitted["removeHeader"].(bool); ok && removeHeader {
 		out["removeHeader"] = true
 	}
-	return out
 }
 
 // resolveRawConfig folds a pasted YAML or JSON middleware into Config, so everything

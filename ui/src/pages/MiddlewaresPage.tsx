@@ -185,7 +185,7 @@ export default function MiddlewaresPage() {
                   <p className={`text-[11px] mt-1.5 ${mw.ready ? 'text-text-secondary' : 'text-status-failed'}`}>{mw.ready ? mw.reason : `Not active: ${mw.reason}`}</p>
                 )}
               </div>
-              <div className="flex gap-2 shrink-0">
+              {mw.canEdit && <div className="flex gap-2 shrink-0">
                 <button onClick={() => { setEditing(mw); setCreating(false) }} className="text-xs text-text-primary hover:underline underline-offset-4">
                   Edit
                 </button>
@@ -198,7 +198,7 @@ export default function MiddlewaresPage() {
                 >
                   Delete
                 </button>
-              </div>
+              </div>}
             </div>
           </div>
         ))}
@@ -230,6 +230,7 @@ function MiddlewareForm({ existing, onClose, onSaved }: {
   const [name, setName] = useState(existing?.name ?? '')
   const [type, setType] = useState<MiddlewareType>(existing?.type ?? 'rateLimit')
   const [description, setDescription] = useState(existing?.description ?? '')
+  const [project, setProject] = useState(existing?.project ?? '')
   const [config, setConfig] = useState<Record<string, any>>(() => {
     const initial = { ...(existing?.config ?? {}) }
     if (existing?.type === 'basicAuth') {
@@ -245,9 +246,26 @@ function MiddlewareForm({ existing, onClose, onSaved }: {
       : 'forwardAuth:\n  address: http://waf.my-namespace.svc.cluster.local:9080\n  trustForwardHeader: true')
   const [error, setError] = useState('')
 
+  const { data: allProjects } = useQuery({ queryKey: ['projects'], queryFn: () => api.listProjects() })
+  const projectNames: string[] = (allProjects?.items ?? []).map((p: any) => p.name)
+  // The current one stays selectable while the list loads, or if the project is gone.
+  if (project && !projectNames.includes(project)) projectNames.unshift(project)
+
+  // An app or environment limit can only be set through the API. Leaving it out would lift
+  // it, so it is sent back, unless the project it belonged to was changed here.
+  const sameProject = project === (existing?.project ?? '')
+  const narrower = sameProject ? [existing?.app, existing?.environment].filter(Boolean).join(' in ') : ''
+
   const save = useMutation({
-    mutationFn: (payload: MiddlewarePayload) =>
-      existing ? api.updateMiddleware(existing.name, payload) : api.createMiddleware(payload),
+    mutationFn: (payload: MiddlewarePayload) => {
+      const limited = {
+        ...payload,
+        project: project || undefined,
+        app: sameProject ? existing?.app : undefined,
+        environment: sameProject ? existing?.environment : undefined,
+      }
+      return existing ? api.updateMiddleware(existing.name, limited) : api.createMiddleware(limited)
+    },
     onSuccess: onSaved,
     onError: (e: Error) => setError(e.message),
   })
@@ -369,6 +387,25 @@ function MiddlewareForm({ existing, onClose, onSaved }: {
             placeholder="Office and VPN ranges only"
             className="input-field w-full text-sm"
           />
+        </div>
+
+        <div className="mb-4">
+          <label className="label" htmlFor="middleware-project">Project</label>
+          <select
+            id="middleware-project"
+            value={project}
+            onChange={e => setProject(e.target.value)}
+            className="input-field w-full text-sm"
+          >
+            <option value="">Any project</option>
+            {projectNames.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+          <p className="text-[10px] text-text-tertiary mt-1">
+            {project
+              ? `Only apps in ${project} can use it, and only people who maintain ${project} can change it.`
+              : 'Any app can use it. Until it is attached, any developer can change or delete it.'}
+            {narrower && ` Limited to ${narrower}.`}
+          </p>
         </div>
 
         {type === 'raw' ? (

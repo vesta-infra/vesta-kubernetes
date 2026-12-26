@@ -85,6 +85,18 @@ func TestInstanceEmailRefusesBadSettings(t *testing.T) {
 	}
 }
 
+// With no settings of its own the instance sends nothing: a project's mail server belongs to
+// the project's members, who could read the code. The nil db makes reaching for one panic.
+func TestSystemMailNeverUsesAProjectChannel(t *testing.T) {
+	n := &Notifier{instance: NewInstanceEmail(memSettings{}, fake.NewSimpleClientset())}
+	if err := n.SendPasswordResetEmail("u@example.com", "code"); err == nil || !strings.Contains(err.Error(), "no email settings") {
+		t.Errorf("reset: %v", err)
+	}
+	if err := n.SendInviteEmail("u@example.com", "u", "admin", "https://v/x?token"); err != nil {
+		t.Errorf("invite: %v", err)
+	}
+}
+
 // A password that is recorded but gone must fail, not fall through to a project channel.
 func TestMissingMailPasswordIsAnError(t *testing.T) {
 	ctx, k8s := context.Background(), fake.NewSimpleClientset()

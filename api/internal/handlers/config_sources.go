@@ -25,6 +25,7 @@ import (
 	"kubernetes.getvesta.sh/api/internal/git"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
@@ -282,7 +283,7 @@ func (h *Handler) applyConfig(ctx context.Context, src *db.ConfigSource, onlyCha
 		case "release":
 			return "", nil
 		}
-		return applyConfigApp(ctx, client, src.ProjectID, a.Name, applied[a.Name].Spec, desired[a.Name].Spec, dryRun)
+		return h.applyConfigApp(ctx, client, src.ProjectID, a.Name, applied[a.Name].Spec, desired[a.Name].Spec, dryRun)
 	}
 
 	var problems []error
@@ -377,7 +378,7 @@ func checkConfigApp(want map[string]interface{}, environments map[string]bool) e
 
 // applyConfigApp writes one app and says what it did. Strict validation is what catches a
 // misspelt field, which the cluster would otherwise drop without a word.
-func applyConfigApp(ctx context.Context, client *k8s.Client, project, name string, base, want map[string]interface{}, dryRun bool) (string, error) {
+func (h *Handler) applyConfigApp(ctx context.Context, client *k8s.Client, project, name string, base, want map[string]interface{}, dryRun bool) (string, error) {
 	var dry []string
 	if dryRun {
 		dry = []string{metav1.DryRunAll}
@@ -402,6 +403,9 @@ func applyConfigApp(ctx context.Context, client *k8s.Client, project, name strin
 			if err := checkConfigSpec(spec, live); err != nil {
 				return err
 			}
+			if err := h.checkAttached(ctx, middlewaresOf(name, live), name, spec); err != nil {
+				return err
+			}
 			existing.Object["spec"] = spec
 			did = "update"
 			_, err = apps.Update(ctx, existing, metav1.UpdateOptions{DryRun: dry, FieldValidation: metav1.FieldValidationStrict})
@@ -413,6 +417,9 @@ func applyConfigApp(ctx context.Context, client *k8s.Client, project, name strin
 			spec["runtime"] = map[string]interface{}{"port": int64(3000)}
 		}
 		if err := checkConfigSpec(spec, nil); err != nil {
+			return err
+		}
+		if err := h.checkAttached(ctx, nil, name, spec); err != nil {
 			return err
 		}
 		app := map[string]interface{}{
@@ -583,6 +590,10 @@ func (h *Handler) CreateConfigSource(c *gin.Context) {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "project not found"})
 		return
 	}
+	// What is in git can change any app of the project, in any of its environments.
+	if refusedWith(c, h.checkEnvironments(c, project, nil, rbac.ActionWrite)) {
+		return
+	}
 	impl, _ := h.GitProviders.Get(ref.Provider)
 	reader, ok := impl.(git.FileReader)
 	if !ok {
@@ -627,7 +638,7 @@ func (h *Handler) findConfigSource(c *gin.Context) (db.ConfigSource, bool) {
 
 func (h *Handler) UpdateConfigSource(c *gin.Context) {
 	src, ok := h.findConfigSource(c)
-	if !ok {
+	if !ok || refusedWith(c, h.checkEnvironments(c, src.ProjectID, nil, rbac.ActionWrite)) {
 		return
 	}
 	var req struct {
@@ -656,7 +667,7 @@ func (h *Handler) UpdateConfigSource(c *gin.Context) {
 // DeleteConfigSource stops syncing. The apps stay as they are.
 func (h *Handler) DeleteConfigSource(c *gin.Context) {
 	src, ok := h.findConfigSource(c)
-	if !ok {
+	if !ok || refusedWith(c, h.checkEnvironments(c, src.ProjectID, nil, rbac.ActionWrite)) {
 		return
 	}
 	if err := h.DB.DeleteConfigSource(c.Request.Context(), src.ID); err != nil {
@@ -684,9 +695,11 @@ func (h *Handler) SyncConfigSource(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
-	if src, ok := h.findConfigSource(c); ok {
-		h.runConfigSync(c, src, true, req.Commit, http.StatusOK)
+	src, ok := h.findConfigSource(c)
+	if !ok || refusedWith(c, h.checkEnvironments(c, src.ProjectID, nil, rbac.ActionWrite)) {
+		return
 	}
+	h.runConfigSync(c, src, true, req.Commit, http.StatusOK)
 }
 
 // runConfigSync answers with the source as it is afterwards. A problem with what is in git

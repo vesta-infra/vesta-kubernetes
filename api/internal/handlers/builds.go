@@ -18,6 +18,7 @@ import (
 	"kubernetes.getvesta.sh/api/internal/git"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 	"kubernetes.getvesta.sh/api/internal/services"
 )
 
@@ -44,6 +45,9 @@ func (h *Handler) TriggerBuild(c *gin.Context) {
 			Code:    400,
 			Message: fmt.Sprintf("environment %q not found on app %s", req.Environment, appId),
 		})
+		return
+	}
+	if h.refusedIn(c, project, req.Environment, rbac.ActionDeploy) {
 		return
 	}
 
@@ -239,12 +243,25 @@ func (h *Handler) ListBuilds(c *gin.Context) {
 	c.JSON(http.StatusOK, models.ListResponse{Items: items, Total: total})
 }
 
+// appBuild loads a build of the app in the path. The gate checked that app, and a build is
+// found by its ID alone, so another project's would be served just the same.
+func (h *Handler) appBuild(c *gin.Context, id string) (*db.Build, error) {
+	build, err := h.DB.GetBuild(c.Request.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	if build.AppID != c.Param("appId") {
+		return nil, db.ErrNotFound
+	}
+	return build, nil
+}
+
 // GetBuild returns a single build's status.
 func (h *Handler) GetBuild(c *gin.Context) {
 	appId := c.Param("appId")
 	buildId := c.Param("buildId")
 
-	build, err := h.DB.GetBuild(c.Request.Context(), buildId)
+	build, err := h.appBuild(c, buildId)
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "build not found"})
 		return
@@ -257,7 +274,7 @@ func (h *Handler) GetBuild(c *gin.Context) {
 func (h *Handler) GetBuildLogs(c *gin.Context) {
 	buildId := c.Param("buildId")
 
-	build, err := h.DB.GetBuild(c.Request.Context(), buildId)
+	build, err := h.appBuild(c, buildId)
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "build not found"})
 		return
@@ -322,7 +339,7 @@ func (h *Handler) GetBuildLogs(c *gin.Context) {
 		}
 
 		// Send completion event
-		b, _ := h.DB.GetBuild(c.Request.Context(), buildId)
+		b, _ := h.appBuild(c, buildId)
 		status := "unknown"
 		if b != nil {
 			status = b.Status
@@ -424,9 +441,12 @@ func (h *Handler) waitForBuildStep(ctx context.Context, podName, step string) bo
 func (h *Handler) CancelBuild(c *gin.Context) {
 	buildId := c.Param("buildId")
 
-	build, err := h.DB.GetBuild(c.Request.Context(), buildId)
+	build, err := h.appBuild(c, buildId)
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "build not found"})
+		return
+	}
+	if h.refusedIn(c, build.ProjectID, build.Environment, rbac.ActionDeploy) {
 		return
 	}
 

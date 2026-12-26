@@ -12,6 +12,7 @@ import (
 
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 type appTemplate struct {
@@ -98,6 +99,14 @@ func (h *Handler) DeployTemplate(c *gin.Context) {
 	}
 	if tmpl == nil {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "template not found"})
+		return
+	}
+
+	// Before anything is written: the route names a template, so no gate saw the project.
+	if refusedWith(c, h.mayAddApps(c, req.Project)) {
+		return
+	}
+	if refusedWith(c, h.checkEnvironments(c, req.Project, req.Environments, rbac.ActionWrite)) {
 		return
 	}
 

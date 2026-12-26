@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -57,6 +56,11 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(f.objects, key)
 		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
 	default:
+		if key == "vesta-system/vestaprojects/shop" || key == "vesta-system/vestaprojects/bank" {
+			// The projects the tests deploy into. Not stored, so they do not count as created.
+			_ = json.NewEncoder(w).Encode(obj{"kind": "VestaProject", "apiVersion": "v1", "metadata": obj{"name": parts[2]}})
+			return
+		}
 		if f.objects[key] == nil {
 			fail(http.StatusNotFound, "NotFound")
 			return
@@ -67,21 +71,20 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func deployTemplate(t *testing.T, api *fakeAPI, role, id, body string) *httptest.ResponseRecorder {
 	t.Helper()
+	return appRequest(fakeAPIHandler(t, api), role, "u1", "POST", "/templates/"+id+"/deploy", body)
+}
+
+func fakeAPIHandler(t *testing.T, api *fakeAPI) *Handler {
+	t.Helper()
 	if api.objects == nil {
 		api.objects = map[string]map[string]interface{}{}
 	}
 	srv := httptest.NewServer(api)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	cfg := &rest.Config{Host: srv.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json", AcceptContentTypes: "application/json"}}
 	h := newEnvHandler(t)
 	h.K8s = &k8s.Client{Dynamic: dynamic.NewForConfigOrDie(cfg), Clientset: kubernetes.NewForConfigOrDie(cfg)}
-
-	r := gin.New()
-	r.POST("/templates/:id/deploy", func(c *gin.Context) { c.Set("role", role); c.Set("userId", "u1") }, h.DeployTemplate)
-	req := httptest.NewRequest("POST", "/templates/"+id+"/deploy", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	return w
+	return h
 }
 
 // at walks nested maps and slices, as decoded from JSON.

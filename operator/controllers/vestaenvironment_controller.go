@@ -50,6 +50,12 @@ func (r *VestaEnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 	logger.Info("reconciling VestaEnvironment", "name", env.Name, "project", env.Spec.Project)
 
+	// Before anything is put in it: a quota or network policy here would apply to Vesta.
+	if namespace := env.Spec.Project + "-" + env.Name; reservedNamespace(namespace) {
+		logger.Info("environment ignored: its namespace is reserved", "namespace", namespace)
+		return ctrl.Result{}, nil
+	}
+
 	if env.Labels == nil {
 		env.Labels = map[string]string{}
 	}

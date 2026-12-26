@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -77,8 +79,25 @@ func (d *DB) UpdateScheduledDeploymentStatus(ctx context.Context, id, status, me
 	return err
 }
 
-func (d *DB) CancelScheduledDeployment(ctx context.Context, id string) error {
+// GetScheduledDeployment returns one of a project's scheduled deployments, or ErrNotFound.
+func (d *DB) GetScheduledDeployment(ctx context.Context, projectID, id string) (*ScheduledDeployment, error) {
+	var sd ScheduledDeployment
+	err := d.QueryRowContext(ctx,
+		`SELECT id, app_id, project_id, environment, image, tag, scheduled_at, status, result_message, created_by, created_at
+		FROM scheduled_deployments WHERE id = $1 AND project_id = $2`, id, projectID).
+		Scan(&sd.ID, &sd.AppID, &sd.ProjectID, &sd.Environment, &sd.Image, &sd.Tag,
+			&sd.ScheduledAt, &sd.Status, &sd.ResultMessage, &sd.CreatedBy, &sd.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sd, nil
+}
+
+func (d *DB) CancelScheduledDeployment(ctx context.Context, projectID, id string) error {
 	_, err := d.ExecContext(ctx,
-		`UPDATE scheduled_deployments SET status = 'cancelled' WHERE id = $1 AND status = 'pending'`, id)
+		`UPDATE scheduled_deployments SET status = 'cancelled' WHERE id = $1 AND project_id = $2 AND status = 'pending'`, id, projectID)
 	return err
 }

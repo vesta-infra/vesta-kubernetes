@@ -285,6 +285,10 @@ func main() {
 	// pod and reading a file off its filesystem are one capability by three routes.
 	canSecrets := middleware.RequireAccess(database, h.Scope, rbac.ActionSecrets)
 	canAdmin := middleware.RequireAccess(database, h.Scope, rbac.ActionAdmin)
+	// Only for routes whose handler stays inside ?environment=: a role in that environment
+	// is enough for them.
+	canReadEnv := middleware.RequireEnvironmentAccess(database, h.Scope, rbac.ActionRead)
+	canSecretsEnv := middleware.RequireEnvironmentAccess(database, h.Scope, rbac.ActionSecrets)
 	{
 		// User profile
 		auth.GET("/users/me", h.GetCurrentUser)
@@ -342,15 +346,15 @@ func main() {
 
 		// Cronjob management
 		auth.POST("/apps/:appId/cronjobs/:name/trigger", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.TriggerCronJob)
-		auth.GET("/apps/:appId/cronjobs/status", canRead, middleware.RequireScope("read"), h.GetCronJobStatuses)
+		auth.GET("/apps/:appId/cronjobs/status", canReadEnv, middleware.RequireScope("read"), h.GetCronJobStatuses)
 
 		// Pod file browser (requires developer+ role — exec into pods can expose secrets)
-		auth.GET("/apps/:appId/files", canSecrets, dv, middleware.RequireScope("read"), h.ListPodFiles)
-		auth.GET("/apps/:appId/files/read", canSecrets, dv, middleware.RequireScope("read"), h.ReadPodFile)
+		auth.GET("/apps/:appId/files", canSecretsEnv, dv, middleware.RequireScope("read"), h.ListPodFiles)
+		auth.GET("/apps/:appId/files/read", canSecretsEnv, dv, middleware.RequireScope("read"), h.ReadPodFile)
 		auth.POST("/apps/:appId/files/write", canSecrets, dv, middleware.RequireScope("write"), h.WritePodFile)
 
 		// Rate limiting
-		auth.GET("/apps/:appId/rate-limits", canRead, middleware.RequireScope("read"), h.GetRateLimits)
+		auth.GET("/apps/:appId/rate-limits", canReadEnv, middleware.RequireScope("read"), h.GetRateLimits)
 		auth.PUT("/apps/:appId/rate-limits", canWrite, dv, middleware.RequireScope("write"), h.UpdateRateLimits)
 
 		// Middlewares are defined once in vesta-system and attached to an app's
@@ -370,7 +374,7 @@ func main() {
 		auth.PUT("/log-drains/:name", dv, middleware.RequireScope("write"), h.UpdateLogDrain)
 		auth.DELETE("/log-drains/:name", dv, middleware.RequireScope("write"), h.DeleteLogDrain)
 
-		auth.GET("/apps/:appId/middlewares", canRead, middleware.RequireScope("read"), h.GetAppMiddlewares)
+		auth.GET("/apps/:appId/middlewares", canReadEnv, middleware.RequireScope("read"), h.GetAppMiddlewares)
 		auth.PUT("/apps/:appId/middlewares", canWrite, dv, middleware.RequireScope("write"), h.UpdateAppMiddlewares)
 
 		// Builds
@@ -454,13 +458,13 @@ func main() {
 		auth.DELETE("/projects/:projectId/environments/:env/members/:userId", canAdmin, h.RemoveProjectEnvRole)
 
 		// Logs and monitoring
-		auth.GET("/apps/:appId/diagnostics", canRead, middleware.RequireScope("read"), h.GetAppDiagnostics)
+		auth.GET("/apps/:appId/diagnostics", canReadEnv, middleware.RequireScope("read"), h.GetAppDiagnostics)
 		auth.GET("/apps/:appId/certificates", canRead, middleware.RequireScope("read"), h.GetAppCertificates)
-		auth.GET("/apps/:appId/logs", canRead, h.StreamLogs)
-		auth.GET("/apps/:appId/logs/ws", canRead, h.StreamLogsWS)
-		auth.GET("/apps/:appId/exec", canSecrets, dv, h.ExecWS)
-		auth.GET("/apps/:appId/metrics", canRead, h.GetMetrics)
-		auth.GET("/apps/:appId/metrics/prometheus", canRead, h.GetPrometheusMetrics)
+		auth.GET("/apps/:appId/logs", canReadEnv, h.StreamLogs)
+		auth.GET("/apps/:appId/logs/ws", canReadEnv, h.StreamLogsWS)
+		auth.GET("/apps/:appId/exec", canSecretsEnv, dv, h.ExecWS)
+		auth.GET("/apps/:appId/metrics", canReadEnv, h.GetMetrics)
+		auth.GET("/apps/:appId/metrics/prometheus", canReadEnv, h.GetPrometheusMetrics)
 		auth.GET("/metrics/prometheus/status", h.GetPrometheusStatus)
 
 		// Templates
@@ -534,13 +538,13 @@ func main() {
 		auth.POST("/projects/:projectId/addons", canWrite, h.CreateAddon)
 		auth.DELETE("/projects/:projectId/addons/:name", canWrite, h.DeleteAddon)
 		// Revealing connection details hands over a password, so it is gated like a secret.
-		auth.GET("/projects/:projectId/addons/:name/credentials", canSecrets, h.RevealAddonCredentials)
+		auth.GET("/projects/:projectId/addons/:name/credentials", canSecretsEnv, h.RevealAddonCredentials)
 		// Logs and a terminal for an add-on, with the same gates as an app's: reading logs is
 		// a read, and a shell in a datastore is as sensitive as its credentials.
-		auth.GET("/projects/:projectId/addons/:name/pods", canRead, h.ListAddonPods)
-		auth.GET("/projects/:projectId/addons/:name/logs", canRead, h.StreamAddonLogs)
-		auth.GET("/projects/:projectId/addons/:name/logs/ws", canRead, h.StreamAddonLogsWS)
-		auth.GET("/projects/:projectId/addons/:name/exec", canSecrets, dv, h.AddonExecWS)
+		auth.GET("/projects/:projectId/addons/:name/pods", canReadEnv, h.ListAddonPods)
+		auth.GET("/projects/:projectId/addons/:name/logs", canReadEnv, h.StreamAddonLogs)
+		auth.GET("/projects/:projectId/addons/:name/logs/ws", canReadEnv, h.StreamAddonLogsWS)
+		auth.GET("/projects/:projectId/addons/:name/exec", canSecretsEnv, dv, h.AddonExecWS)
 
 		auth.POST("/apps/:appId/addons", canWrite, h.BindAddon)
 		auth.DELETE("/apps/:appId/addons/:name", canWrite, h.UnbindAddon)

@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -60,6 +61,18 @@ func (r *VestaMiddlewareReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{}, r.deleteProjectionsEverywhere(ctx, req.Name)
 		}
 		return ctrl.Result{}, err
+	}
+
+	if auth := mw.Spec.BasicAuth; mw.Spec.Type == "basicAuth" && auth != nil && auth.ManagedSecret {
+		if _, err := managedCredentials(ctx, r, &mw); stderrors.Is(err, errNotIssuedCredentials) {
+			// Copies made before this was checked go too. The apps then refuse requests
+			// rather than losing their protection.
+			logger.Info("middleware credentials refused", "name", mw.Name, "secret", auth.SecretName)
+			if err := r.garbageCollectSecrets(ctx, mw.Name, nil); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.setStatus(ctx, &mw, false, err.Error(), nil)
+		}
 	}
 
 	// A missing Traefik CRD is a configuration fact about the cluster, not a transient
@@ -137,9 +150,10 @@ func (r *VestaMiddlewareReconciler) namespacesReferencing(ctx context.Context, n
 			return nil, err
 		}
 		for _, env := range envs {
+			namespace := fmt.Sprintf("%s-%s", app.Spec.Project, env.Name)
 			for _, ref := range resolveAppMiddlewares(app, env) {
-				if strings.TrimSpace(ref) == name {
-					set[fmt.Sprintf("%s-%s", app.Spec.Project, env.Name)] = true
+				if strings.TrimSpace(ref) == name && !reservedNamespace(namespace) {
+					set[namespace] = true
 				}
 			}
 		}
@@ -261,12 +275,9 @@ func (r *VestaMiddlewareReconciler) projectManagedSecret(ctx context.Context, mw
 		return nil
 	}
 	name := mw.Spec.BasicAuth.SecretName
-	if name == "" {
-		return nil
-	}
 
-	var source corev1.Secret
-	if err := r.Get(ctx, client.ObjectKey{Namespace: middlewareHomeNamespace, Name: name}, &source); err != nil {
+	source, err := managedCredentials(ctx, r, mw)
+	if err != nil {
 		if errors.IsNotFound(err) {
 			// The API writes the Secret before the middleware, so this is a torn state
 			// rather than a steady one. Reported, not retried forever.
@@ -289,7 +300,7 @@ func (r *VestaMiddlewareReconciler) projectManagedSecret(ctx context.Context, mw
 	}
 
 	var existing corev1.Secret
-	err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)
+	err = r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)
 	if errors.IsNotFound(err) {
 		return r.Create(ctx, desired)
 	}

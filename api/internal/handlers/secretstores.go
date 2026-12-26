@@ -607,6 +607,9 @@ func (h *Handler) SyncSharedSecret(c *gin.Context) {
 		storeError(c, err)
 		return
 	}
+	if refusedWith(c, h.checkSharedSecret(c, project, name, list.Items)) {
+		return
+	}
 	var matching []unstructured.Unstructured
 	for _, o := range list.Items {
 		spec, _, _ := unstructuredNestedMap(o.Object, "spec")

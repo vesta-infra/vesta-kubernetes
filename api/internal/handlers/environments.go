@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
+	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
 func (h *Handler) CreateEnvironment(c *gin.Context) {
@@ -16,6 +17,10 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 	var req models.CreateEnvironmentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
+	}
+
+	if refusedWith(c, checkReserved(projectID, req.Name)) {
 		return
 	}
 
@@ -389,6 +394,16 @@ func (h *Handler) CloneEnvironment(c *gin.Context) {
 			c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: "environment already exists"})
 			return
 		}
+	}
+
+	if refusedWith(c, checkReserved(projectID, req.Name)) {
+		return
+	}
+
+	// The route checked the environment copied from. A new one is the project's to add, and
+	// apps start running in it.
+	if h.refusedIn(c, projectID, req.Name, rbac.ActionWrite) {
+		return
 	}
 
 	// Clone environment config

@@ -29,6 +29,7 @@ func scalableApp(t *testing.T, spec string) *unstructured.Unstructured {
 
 func scale(h *Handler, body string) *httptest.ResponseRecorder {
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("role", "developer"); c.Set("userId", "u") })
 	r.POST("/apps/:appId/scale", h.ScaleApp)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/apps/web/scale", strings.NewReader(body)))
