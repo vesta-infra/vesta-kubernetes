@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -56,7 +57,7 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 		newEnv["branch"] = req.Branch
 	}
 	if req.Order > 0 {
-		newEnv["order"] = req.Order
+		newEnv["order"] = int64(req.Order)
 	}
 	if req.AutoDeploy {
 		newEnv["autoDeploy"] = true
@@ -94,7 +95,7 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 		"spec": map[string]interface{}{
 			"project":         projectID,
 			"displayName":     req.DisplayName,
-			"order":           req.Order,
+			"order":           int64(req.Order),
 			"branch":          req.Branch,
 			"autoDeploy":      req.AutoDeploy,
 			"requireApproval": req.RequireApproval,
@@ -102,7 +103,9 @@ func (h *Handler) CreateEnvironment(c *gin.Context) {
 		},
 	}
 	if _, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envCR); err != nil {
-		log.Printf("[env] failed to create VestaEnvironment CR %s: %v", req.Name, err)
+		// Expected when another project already has an environment with this name. Pushes
+		// still deploy, because webhooks read the project; quotas need the record.
+		log.Printf("[env] no VestaEnvironment record for %s/%s: %v", projectID, req.Name, err)
 	}
 
 	c.JSON(http.StatusCreated, gin.H{
@@ -188,8 +191,11 @@ func (h *Handler) DeleteEnvironment(c *gin.Context) {
 		return
 	}
 
-	// Delete VestaEnvironment CR
-	if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envName); err != nil {
+	// Delete the VestaEnvironment record, but only this project's own: another project's
+	// environment of the same name relies on the one record that name can have.
+	if _, err := h.environmentRecord(c.Request.Context(), projectID, envName); err != nil {
+		log.Printf("[env] left VestaEnvironment %s alone when deleting %s/%s: %v", envName, projectID, envName, err)
+	} else if err := h.K8s.DeleteResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envName); err != nil {
 		log.Printf("[env] failed to delete VestaEnvironment CR %s: %v", envName, err)
 	}
 
@@ -248,7 +254,7 @@ func (h *Handler) UpdateEnvironment(c *gin.Context) {
 			env["displayName"] = *req.DisplayName
 		}
 		if req.Order != nil {
-			env["order"] = *req.Order
+			env["order"] = int64(*req.Order)
 		}
 		envs[i] = env
 		break
@@ -267,8 +273,10 @@ func (h *Handler) UpdateEnvironment(c *gin.Context) {
 	}
 
 	// Update VestaEnvironment CR
-	envCR, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envName)
-	if err == nil {
+	envCR, err := h.environmentRecord(c.Request.Context(), projectID, envName)
+	if errors.Is(err, errRecordNotOwned) {
+		log.Printf("[env] left VestaEnvironment %s alone when updating %s/%s: %v", envName, projectID, envName, err)
+	} else if err == nil {
 		crSpec, _, _ := unstructuredNestedMap(envCR.Object, "spec")
 		if crSpec == nil {
 			crSpec = map[string]interface{}{}
@@ -289,7 +297,7 @@ func (h *Handler) UpdateEnvironment(c *gin.Context) {
 			crSpec["displayName"] = *req.DisplayName
 		}
 		if req.Order != nil {
-			crSpec["order"] = *req.Order
+			crSpec["order"] = int64(*req.Order)
 		}
 		envCR.Object["spec"] = crSpec
 		if _, err := h.K8s.UpdateResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envCR); err != nil {
@@ -435,6 +443,11 @@ func (h *Handler) CloneEnvironment(c *gin.Context) {
 				}
 			}
 			newAppEnv["name"] = req.Name
+			delete(newAppEnv, "ingress")
+			appSpec, _, _ := unstructuredNestedMap(app.Object, "spec")
+			if ing := environmentIngressForClone(appSpec); ing != nil {
+				newAppEnv["ingress"] = ing
+			}
 
 			appEnvs = append(appEnvs, newAppEnv)
 			patchData := map[string]interface{}{

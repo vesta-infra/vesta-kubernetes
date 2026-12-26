@@ -176,6 +176,9 @@ func (r *VestaAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			if err := r.reconcileHTTPSRedirectMiddleware(ctx, &app, target); err != nil {
 				return r.updateStatusFailed(ctx, &app, err)
 			}
+			if err := r.reconcileRateLimitMiddlewares(ctx, &app, target); err != nil {
+				return r.updateStatusFailed(ctx, &app, err)
+			}
 			if err := r.reconcileIngress(ctx, &app, target); err != nil {
 				return r.updateStatusFailed(ctx, &app, err)
 			}
@@ -185,6 +188,8 @@ func (r *VestaAppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				logger.Error(err, "failed to delete orphaned ingress", "namespace", target.Namespace)
 			}
 		}
+
+		r.deleteUnusedRateLimitMiddlewares(ctx, &app, target)
 
 		// Reconcile redirect ingress (handles both creation and cleanup)
 		if err := r.reconcileRedirectIngress(ctx, &app, target); err != nil {
@@ -303,6 +308,8 @@ func (r *VestaAppReconciler) cleanupApp(ctx context.Context, app *vestav1alpha1.
 			logger.Error(err, "failed to delete HTTPS redirect middleware",
 				"namespace", target.Namespace, "name", redirectMW.GetName())
 		}
+
+		r.deleteRateLimitMiddlewares(ctx, app.Name, target.Namespace, nil)
 
 		// Delete HPA
 		hpa := &autoscalingv2.HorizontalPodAutoscaler{
@@ -1382,6 +1389,12 @@ func (r *VestaAppReconciler) reconcileIngress(ctx context.Context, app *vestav1a
 	cert := resolveCertConfig(app, target.Config.Ingress, r.ConfigResolver.GetClusterIssuer(), tlsSecretName)
 
 	ingressClassName := r.resolveIngressClassName(ctx, app)
+	var nginxMiddlewares []vestav1alpha1.VestaMiddleware
+	if isNginxClass(ingressClassName) {
+		if nginxMiddlewares, err = r.loadNginxMiddlewares(ctx, app, target); err != nil {
+			return err
+		}
+	}
 
 	return retry.OnError(retry.DefaultRetry, isRetriable, func() error {
 		ing := &networkingv1.Ingress{
@@ -1393,6 +1406,7 @@ func (r *VestaAppReconciler) reconcileIngress(ctx context.Context, app *vestav1a
 
 		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, ing, func() error {
 			ing.Labels = labels
+			before := ing.Annotations
 			ing.Annotations = map[string]string{}
 
 			if ingressClassName != "" {
@@ -1507,12 +1521,23 @@ func (r *VestaAppReconciler) reconcileIngress(ctx context.Context, app *vestav1a
 					platform = append(platform, traefikMiddlewareRef(
 						target.Namespace, fmt.Sprintf("%s-https-redirect", app.Name)))
 				}
+				limits := traefikPanelLimits(app.Name, ing.Annotations)
+				for _, name := range rateLimitMiddlewareNames(app.Name) {
+					if _, ok := limits[name]; ok {
+						platform = append(platform, traefikMiddlewareRef(target.Namespace, name))
+					}
+				}
 				for _, name := range resolveAppMiddlewares(app, target.Config) {
 					if name = strings.TrimSpace(name); name != "" {
 						appRefs = append(appRefs, traefikMiddlewareRef(
 							target.Namespace, projectedMiddlewareName(name)))
 					}
 				}
+			}
+
+			if isNginxClass(ingressClassName) {
+				applyNginxMiddlewares(ctx, nginxMiddlewares, ing.Annotations)
+				logNewNginxRules(ctx, app.Name, target.Config.Name, before, ing.Annotations)
 			}
 
 			// Everything already on the object that Vesta does not manage is the user's
@@ -2012,7 +2037,7 @@ func (r *VestaAppReconciler) reconcileCronJobs(ctx context.Context, app *vestav1
 
 		// A disabled cronjob is still reconciled, but suspended so it never fires.
 		// Keeping the object means schedule, history and manual triggers survive.
-		suspend := !r.isCronjobEnabled(cj, target.Config.Name)
+		suspend := !r.isCronjobEnabled(cj, target.Config.Name) || neverStarted(app)
 
 		// Resolve effective schedule (per-environment override wins)
 		effectiveSchedule := r.resolveCronjobSchedule(cj, target.Config.Name)
@@ -2224,7 +2249,7 @@ func (r *VestaAppReconciler) updateStatus(ctx context.Context, key client.Object
 				continue // Deployment may not exist yet
 			}
 			deploymentsObserved++
-			issues = append(issues, diagnoseDeployment(target.Config.Name, &deploy)...)
+			envIssues := diagnoseDeployment(target.Config.Name, &deploy)
 
 			if deploy.Spec.Replicas != nil {
 				totalDesired += *deploy.Spec.Replicas
@@ -2239,10 +2264,14 @@ func (r *VestaAppReconciler) updateStatus(ctx context.Context, key client.Object
 				client.InNamespace(target.Namespace),
 				client.MatchingLabels{"kubernetes.getvesta.sh/app": app.Name},
 			); err != nil {
+				issues = append(issues, envIssues...)
+				issues = append(issues, diagnoseShortfall(target.Config.Name, &deploy, envIssues)...)
 				continue
 			}
 
-			issues = append(issues, diagnosePods(target.Config.Name, podList.Items)...)
+			envIssues = append(envIssues, diagnosePods(target.Config.Name, podList.Items)...)
+			issues = append(issues, envIssues...)
+			issues = append(issues, diagnoseShortfall(target.Config.Name, &deploy, envIssues)...)
 
 			for _, pod := range podList.Items {
 				// Skip pods that belong to cron jobs
@@ -2474,20 +2503,12 @@ func (r *VestaAppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 //
 // Strategy: a per-app Secret is named "{appName}-secrets" and the per-app
 // ConfigMap is "{appName}-envvars". The object's namespace is "{project}-{env}".
-// We list VestaApps with .spec.project == project and pick the one whose name
+// We list the VestaApps whose project that can be and pick the one whose name
 // matches the suffix-stripped object name. We additionally enqueue any apps in
 // that project that explicitly reference the object via spec.runtime.secrets.
 func (r *VestaAppReconciler) mapEnvFromSourceToApps(ctx context.Context, obj client.Object) []reconcile.Request {
 	objName := obj.GetName()
 	objNS := obj.GetNamespace()
-
-	// Namespace convention: "{project}-{env}". If it doesn't contain a dash we
-	// can't infer the project, so skip the cheap path and just bail.
-	dash := strings.LastIndex(objNS, "-")
-	if dash <= 0 {
-		return nil
-	}
-	project := objNS[:dash]
 
 	// Determine whether this object is a per-app auto-injected source, and if
 	// so what the app name is.
@@ -2523,7 +2544,9 @@ func (r *VestaAppReconciler) mapEnvFromSourceToApps(ctx context.Context, obj cli
 
 	for i := range apps.Items {
 		a := &apps.Items[i]
-		if a.Spec.Project != project {
+		// Namespaces are "{project}-{env}". Splitting that name at a dash cannot work,
+		// because either half may contain one.
+		if a.Spec.Project == "" || !strings.HasPrefix(objNS, a.Spec.Project+"-") {
 			continue
 		}
 		if autoApp != "" && a.Name == autoApp {

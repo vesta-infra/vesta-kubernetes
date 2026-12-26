@@ -56,3 +56,19 @@ func TestSelfUpdateAvailableFollowsUpgraderAccount(t *testing.T) {
 		t.Fatal("not available with the upgrader ServiceAccount")
 	}
 }
+
+func TestCertManagerInstallIsPinned(t *testing.T) {
+	s := certManagerScript("cert-manager")
+	for _, want := range []string{
+		"helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager \\\n",
+		"--version " + CertManagerVersion, "--namespace 'cert-manager'", "--set crds.enabled=true",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("script missing %q:\n%s", want, s)
+		}
+	}
+	if job := helmJob("vesta-cert-manager-1", "vesta-system", s); job.Namespace != "vesta-system" ||
+		job.Spec.Template.Spec.ServiceAccountName != "vesta-upgrader" {
+		t.Errorf("job runs as %s in %s", job.Spec.Template.Spec.ServiceAccountName, job.Namespace)
+	}
+}

@@ -226,7 +226,7 @@ func (h *Handler) webhookSecretFor(ctx context.Context, conn git.Connection) str
 
 	// The service already caches credentials per Secret, so go through it rather than
 	// reading the Secret a second time here.
-	if h.GitHubApp != nil && conn.Provider == git.ProviderGitHub {
+	if h.GitHubApp != nil && conn.Provider == git.ProviderGitHub && conn.Metadata[git.AuthKey] != git.AuthToken {
 		return h.GitHubApp.WebhookSecretVia(ctx, conn.SecretName)
 	}
 
@@ -241,9 +241,8 @@ func (h *Handler) webhookSecretFor(ctx context.Context, conn git.Connection) str
 
 // CreateGitConnection adds a token-based connection.
 //
-// GitLab and Bitbucket have no equivalent of GitHub's App-manifest handshake: access follows
-// a token's scope, so connecting is just storing a token and saying where it points. GitHub
-// keeps its own wizard, because an App is created rather than pasted.
+// Access follows the token's scope, so connecting is just storing a token and saying where it
+// points. GitHub also has its own wizard, for connecting through a GitHub App instead.
 func (h *Handler) CreateGitConnection(c *gin.Context) {
 	var req struct {
 		Provider      string `json:"provider" binding:"required"`
@@ -258,14 +257,8 @@ func (h *Handler) CreateGitConnection(c *gin.Context) {
 		return
 	}
 
-	// GitHub is excluded on purpose: creating an App is a handshake with GitHub, and a
-	// pasted token would produce a connection that cannot mint installation tokens.
-	if req.Provider != git.ProviderGitLab && req.Provider != git.ProviderBitbucket {
-		c.JSON(http.StatusBadRequest, models.ErrorResponse{
-			Code: 400, Message: "only gitlab and bitbucket connections are created this way; use the GitHub App flow for github"})
-		return
-	}
-	if _, ok := h.GitProviders.Get(req.Provider); !ok {
+	impl, ok := h.GitProviders.Get(req.Provider)
+	if !ok {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "unsupported provider"})
 		return
 	}
@@ -274,6 +267,32 @@ func (h *Handler) CreateGitConnection(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
+	}
+
+	var metadata map[string]string
+	generatedSecret := ""
+	if req.Provider == git.ProviderGitHub {
+		if baseURL != "" {
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "only github.com is supported; leave the server URL blank"})
+			return
+		}
+		if checker, ok := impl.(interface {
+			CheckToken(context.Context, string) error
+		}); ok {
+			// Only a definite refusal stops it. Vesta may be unable to reach GitHub just now.
+			if err := checker.CheckToken(c.Request.Context(), strings.TrimSpace(req.Token)); errors.Is(err, services.ErrTokenRejected) {
+				c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+				return
+			} else if err != nil {
+				log.Printf("[git] could not check a new GitHub token: %v", err)
+			}
+		}
+		metadata = map[string]string{git.AuthKey: git.AuthToken}
+		if req.WebhookSecret == "" {
+			// Unsigned deliveries are refused, so without one no push would ever deploy.
+			generatedSecret = generatePassword()
+			req.WebhookSecret = generatedSecret
+		}
 	}
 
 	connectionID := uuid.NewString()
@@ -317,6 +336,7 @@ func (h *Handler) CreateGitConnection(c *gin.Context) {
 		Host:        host,
 		Account:     strings.TrimSpace(req.Account),
 		SecretName:  secretName,
+		Metadata:    metadata,
 	})
 	if err != nil {
 		// Do not leave a token behind for a connection that does not exist.
@@ -335,7 +355,7 @@ func (h *Handler) CreateGitConnection(c *gin.Context) {
 	h.auditLog(c, "create_git_connection", "git_connection", conn.ID, conn.DisplayName, "", "",
 		map[string]interface{}{"provider": conn.Provider, "host": conn.Host})
 
-	c.JSON(http.StatusCreated, gin.H{
+	resp := gin.H{
 		"id":          conn.ID,
 		"provider":    conn.Provider,
 		"displayName": conn.DisplayName,
@@ -343,7 +363,11 @@ func (h *Handler) CreateGitConnection(c *gin.Context) {
 		// The URL this connection's webhooks must POST to. Shown once here and again in the
 		// connection list, because a hook pointed at the wrong one silently never fires.
 		"webhookPath": "/api/v1/webhooks/" + conn.Provider + "/" + conn.ID,
-	})
+	}
+	if generatedSecret != "" {
+		resp["webhookSecret"] = generatedSecret
+	}
+	c.JSON(http.StatusCreated, resp)
 }
 
 // connectionEndpoint works out the host and API base for a connection.

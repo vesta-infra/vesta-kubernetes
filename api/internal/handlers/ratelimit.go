@@ -1,10 +1,16 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
 )
@@ -17,8 +23,83 @@ var rateLimitAnnotationKeys = []string{
 	"nginx.ingress.kubernetes.io/limit-connections",
 	"nginx.ingress.kubernetes.io/limit-burst-multiplier",
 	"nginx.ingress.kubernetes.io/limit-whitelist",
-	// traefik
+	// Read by nothing since Traefik 1. Still accepted so existing callers do not break.
 	"traefik.ingress.kubernetes.io/rate-limit",
+}
+
+// rateLimitProxiesKey records how many proxies stand in front of Traefik, which decides
+// whose address is counted. It is written on every save: the operator enforces limits on
+// Traefik only where it is present, so ones saved while Traefik ignored them do not spring
+// to life on an upgrade.
+const rateLimitProxiesKey = "kubernetes.getvesta.sh/rate-limit-proxies"
+
+// cleanRateLimits checks the values and drops the ones that mean "no limit".
+func cleanRateLimits(limits map[string]string) (map[string]string, error) {
+	allowed := map[string]bool{}
+	for _, k := range rateLimitAnnotationKeys {
+		allowed[k] = true
+	}
+	out := map[string]string{}
+	for key, value := range limits {
+		if !allowed[key] {
+			return nil, fmt.Errorf("invalid rate limit annotation: %s", key)
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.Contains(key, "/limit-") && !strings.HasSuffix(key, "/limit-whitelist") {
+			n, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("%s must be a whole number, 0 or more; got %q", strings.SplitN(key, "/", 2)[1], value)
+			}
+			if n == 0 {
+				continue
+			}
+		}
+		out[key] = value
+	}
+	return out, nil
+}
+
+// ingressController says what enforces an environment's limits: "traefik", "nginx", "other",
+// or "" when that cannot be told yet. The Ingress knows best; without one this follows the
+// operator's own order of preference.
+func (h *Handler) ingressController(ctx context.Context, app map[string]interface{}, namespace, name string) string {
+	class := ""
+	if ing, err := h.K8s.GetResource(ctx, k8s.IngressGVR, namespace, name); err == nil {
+		class, _, _ = unstructured.NestedString(ing.Object, "spec", "ingressClassName")
+	}
+	if class == "" {
+		class, _, _ = unstructured.NestedString(app, "spec", "ingress", "ingressClassName")
+	}
+	if class == "" {
+		if configs, err := h.K8s.ListResources(ctx, k8s.VestaConfigGVR, "", ""); err == nil {
+			for _, item := range configs.Items {
+				if class, _, _ = unstructured.NestedString(item.Object, "spec", "ingressClassName"); class != "" {
+					break
+				}
+			}
+		}
+	}
+	if class == "" {
+		if classes, err := h.K8s.ListResources(ctx, k8s.IngressClassGVR, "", ""); err == nil {
+			for _, item := range classes.Items {
+				if item.GetAnnotations()["ingressclass.kubernetes.io/is-default-class"] == "true" {
+					class = item.GetName()
+				}
+			}
+		}
+	}
+	switch lower := strings.ToLower(class); {
+	case lower == "":
+		return ""
+	case strings.Contains(lower, "traefik"):
+		return "traefik"
+	case strings.Contains(lower, "nginx"):
+		return "nginx"
+	}
+	return "other"
 }
 
 func (h *Handler) GetRateLimits(c *gin.Context) {
@@ -39,7 +120,7 @@ func (h *Handler) GetRateLimits(c *gin.Context) {
 	// Read rate limits from the CRD's per-environment ingress annotations
 	envs, _, _ := unstructuredNestedSlice(app.Object, "spec", "environments")
 	limits := map[string]string{}
-	found := false
+	found, savedForTraefik, proxies := false, false, 0
 	for _, e := range envs {
 		em, ok := e.(map[string]interface{})
 		if !ok {
@@ -54,6 +135,10 @@ func (h *Handler) GetRateLimits(c *gin.Context) {
 							limits[key] = v
 						}
 					}
+					if v, ok := ann[rateLimitProxiesKey].(string); ok {
+						savedForTraefik = true
+						proxies, _ = strconv.Atoi(v)
+					}
 				}
 			}
 			break
@@ -65,7 +150,13 @@ func (h *Handler) GetRateLimits(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"limits": limits, "ingressFound": true, "ingress": appID})
+	project, _, _ := unstructured.NestedString(app.Object, "spec", "project")
+	controller := h.ingressController(c.Request.Context(), app.Object, project+"-"+env, appID)
+	c.JSON(http.StatusOK, gin.H{
+		"limits": limits, "ingressFound": true, "ingress": appID,
+		"controller": controller, "proxies": proxies,
+		"enforced": controller == "nginx" || (controller == "traefik" && savedForTraefik),
+	})
 }
 
 func (h *Handler) UpdateRateLimits(c *gin.Context) {
@@ -74,23 +165,23 @@ func (h *Handler) UpdateRateLimits(c *gin.Context) {
 	var req struct {
 		Environment string            `json:"environment" binding:"required"`
 		Limits      map[string]string `json:"limits" binding:"required"`
+		// Proxies in front of Traefik. Left as it was when absent.
+		Proxies *int `json:"proxies"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
 		return
 	}
 
-	// Validate annotation keys — only allow known rate limit annotations
-	allowedKeys := make(map[string]bool)
-	for _, k := range rateLimitAnnotationKeys {
-		allowedKeys[k] = true
+	limits, err := cleanRateLimits(req.Limits)
+	if err == nil && req.Proxies != nil && (*req.Proxies < 0 || *req.Proxies > 10) {
+		err = fmt.Errorf("proxies must be between 0 and 10")
 	}
-	for key := range req.Limits {
-		if !allowedKeys[key] {
-			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "invalid rate limit annotation: " + key})
-			return
-		}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: err.Error()})
+		return
 	}
+	req.Limits = limits
 
 	app, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, appID)
 	if err != nil {
@@ -133,10 +224,19 @@ func (h *Handler) UpdateRateLimits(c *gin.Context) {
 	for _, key := range rateLimitAnnotationKeys {
 		delete(existingAnnotations, key)
 	}
+	proxies, _ := existingAnnotations[rateLimitProxiesKey].(string)
+	if req.Proxies != nil {
+		proxies = strconv.Itoa(*req.Proxies)
+	}
+	if proxies == "" {
+		proxies = "0"
+	}
+	delete(existingAnnotations, rateLimitProxiesKey)
 	for key, value := range req.Limits {
-		if value != "" {
-			existingAnnotations[key] = value
-		}
+		existingAnnotations[key] = value
+	}
+	if len(req.Limits) > 0 {
+		existingAnnotations[rateLimitProxiesKey] = proxies
 	}
 
 	// Build a strategic merge patch for the VestaApp CRD

@@ -2,12 +2,17 @@ package handlers
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"kubernetes.getvesta.sh/api/internal/db"
 	"kubernetes.getvesta.sh/api/internal/git"
@@ -92,6 +97,7 @@ func (h *Handler) TriggerBuild(c *gin.Context) {
 	// working when spec.git.tokenSecret was added to the CRD -- until then the API server
 	// pruned it, so the field the UI collected never reached a build.
 	appTokenSecret, _ := gitSpec["tokenSecret"].(string)
+	connectionID, _ := gitSpec["connectionId"].(string)
 
 	branch, _ := gitSpec["branch"].(string)
 	if req.Branch != "" {
@@ -174,6 +180,7 @@ func (h *Handler) TriggerBuild(c *gin.Context) {
 		Dockerfile:     dockerfile,
 		ImageDest:      imageDest,
 		RegistrySecret: registrySecret,
+		ConnectionID:   connectionID,
 		TriggeredBy:    triggeredBy,
 	}
 
@@ -285,7 +292,7 @@ func (h *Handler) GetBuildLogs(c *gin.Context) {
 		return
 	}
 
-	podName := pods[0].Name
+	pod := pods[0]
 
 	if follow {
 		// SSE stream
@@ -295,19 +302,23 @@ func (h *Handler) GetBuildLogs(c *gin.Context) {
 		c.Writer.Header().Set("X-Accel-Buffering", "no")
 		c.Writer.Flush()
 
-		stream, err := h.K8s.StreamPodLogs(c.Request.Context(), vestaSystemNS, podName, "build", tailLines)
-		if err != nil {
-			fmt.Fprintf(c.Writer, "data: {\"error\": \"%s\"}\n\n", err.Error())
-			c.Writer.Flush()
-			return
-		}
-		defer stream.Close()
-
-		scanner := bufio.NewScanner(stream)
-		for scanner.Scan() {
-			line := scanner.Text()
-			fmt.Fprintf(c.Writer, "data: %s\n\n", line)
-			c.Writer.Flush()
+		for _, step := range buildSteps(pod) {
+			if !h.waitForBuildStep(c.Request.Context(), pod.Name, step) {
+				break // an earlier step failed, so this one never runs
+			}
+			stream, err := h.K8s.StreamPodLogs(c.Request.Context(), vestaSystemNS, pod.Name, step, tailLines)
+			if err != nil {
+				msg, _ := json.Marshal(gin.H{"error": err.Error()})
+				fmt.Fprintf(c.Writer, "data: %s\n\n", msg)
+				c.Writer.Flush()
+				return
+			}
+			scanner := bufio.NewScanner(stream)
+			for scanner.Scan() {
+				fmt.Fprintf(c.Writer, "data: %s\n\n", scanner.Text())
+				c.Writer.Flush()
+			}
+			stream.Close()
 		}
 
 		// Send completion event
@@ -322,21 +333,91 @@ func (h *Handler) GetBuildLogs(c *gin.Context) {
 		return
 	}
 
-	// Non-streaming: return collected logs
-	logs, err := h.K8s.GetPodLogs(c.Request.Context(), vestaSystemNS, podName, "build", tailLines, false)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, models.ErrorResponse{
-			Code:    500,
-			Message: fmt.Sprintf("failed to get build logs: %v", err),
-		})
-		return
+	// Non-streaming: every step that has run so far, in order.
+	var logs strings.Builder
+	waiting := ""
+	for _, step := range buildSteps(pod) {
+		started, reason := buildStepStarted(pod, step)
+		if !started {
+			waiting = fmt.Sprintf("the %q step has not started", step)
+			if pod.Status.Phase == corev1.PodFailed {
+				waiting = fmt.Sprintf("the %q step did not run because the build failed before it", step)
+			} else if reason != "" {
+				waiting += " (" + reason + ")"
+			}
+			break
+		}
+		out, err := h.K8s.GetPodLogs(c.Request.Context(), vestaSystemNS, pod.Name, step, tailLines, false)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, models.ErrorResponse{
+				Code:    500,
+				Message: fmt.Sprintf("failed to get build logs: %v", err),
+			})
+			return
+		}
+		logs.WriteString(out)
+		if out != "" && !strings.HasSuffix(out, "\n") {
+			logs.WriteString("\n")
+		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"buildId": buildId,
-		"status":  build.Status,
-		"logs":    logs,
-	})
+	resp := gin.H{"buildId": buildId, "status": build.Status, "logs": logs.String()}
+	if waiting != "" {
+		resp["message"] = waiting
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// buildSteps names a build pod's containers in the order they run. A nixpacks build clones
+// and detects the language in an init container, which is where most of its failures are.
+func buildSteps(pod corev1.Pod) []string {
+	var steps []string
+	for _, ct := range pod.Spec.InitContainers {
+		steps = append(steps, ct.Name)
+	}
+	for _, ct := range pod.Spec.Containers {
+		steps = append(steps, ct.Name)
+	}
+	return steps
+}
+
+// buildStepStarted reports whether a container has run, and if not, what it is waiting for.
+func buildStepStarted(pod corev1.Pod, step string) (started bool, reason string) {
+	for _, list := range [][]corev1.ContainerStatus{pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses} {
+		for _, st := range list {
+			if st.Name != step {
+				continue
+			}
+			if st.State.Running != nil || st.State.Terminated != nil {
+				return true, ""
+			}
+			if st.State.Waiting != nil {
+				return false, st.State.Waiting.Reason
+			}
+		}
+	}
+	return false, ""
+}
+
+// waitForBuildStep blocks until a step has started, or returns false once it never will.
+func (h *Handler) waitForBuildStep(ctx context.Context, podName, step string) bool {
+	for {
+		pod, err := h.K8s.Clientset.CoreV1().Pods(vestaSystemNS).Get(ctx, podName, metav1.GetOptions{})
+		if err != nil {
+			return false
+		}
+		if started, _ := buildStepStarted(*pod, step); started {
+			return true
+		}
+		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // CancelBuild cancels a running build by deleting the Job.
@@ -369,7 +450,9 @@ func (h *Handler) CancelBuild(c *gin.Context) {
 		return
 	}
 
-	h.DB.UpdateBuildStatus(c.Request.Context(), buildId, "cancelled", "cancelled by user")
+	if _, err := h.DB.UpdateBuildStatus(c.Request.Context(), buildId, "cancelled", "cancelled by user"); err != nil {
+		log.Printf("[builds] could not mark build %s as cancelled: %v", buildId, err)
+	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "cancelled", "buildId": buildId})
 }

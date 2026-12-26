@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 )
 
@@ -15,11 +14,16 @@ import (
 // backs an interactive shell into production pods, so it becomes a remote-shell CSRF the
 // moment anything attaches ambient credentials.
 func checkWebSocketOrigin(r *http.Request) bool {
-	return allowedWebSocketOrigin(
-		r.Header.Get("Origin"),
-		r.Host,
-		splitAllowedOrigins(os.Getenv("VESTA_ALLOWED_ORIGINS")),
-	)
+	settings, _ := network.get()
+	return allowedWebSocketOrigin(r.Header.Get("Origin"), r.Host, withPublicURL(settings))
+}
+
+// withPublicURL is the origin allowlist with Vesta's own address on it.
+func withPublicURL(n networkSettings) []string {
+	if n.PublicURL == "" {
+		return n.AllowedOrigins
+	}
+	return append([]string{n.PublicURL}, n.AllowedOrigins...)
 }
 
 // allowedWebSocketOrigin reports whether an Origin header value may open a socket to a

@@ -39,6 +39,13 @@ func DefaultCloneUsername(provider string) string {
 	}
 }
 
+// AuthToken in a connection's metadata under AuthKey marks a GitHub connection that uses an
+// access token rather than a GitHub App.
+const (
+	AuthKey   = "auth"
+	AuthToken = "token"
+)
+
 // Empty reports whether there is nothing to authenticate with.
 func (c Credential) Empty() bool { return c.Token == "" }
 

@@ -3,17 +3,23 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import RevealableInput from '../components/RevealableInput'
+import { CreateBackup, RestoreBackup } from '../components/BackupSettings'
 import { useUserRole, useCurrentUsername } from '../lib/useRole'
 import MFAEnrollment from '../components/MFAEnrollment'
 import ReauthPrompt from '../components/ReauthPrompt'
 import UIDomainSettings from '../components/UIDomainSettings'
+import DashboardMiddlewares from '../components/DashboardMiddlewares'
 import { BackupCodes } from '../components/MFAChallenge'
 import SSLProvidersSection from '../components/SSLProviders'
+import DatabaseSettings from '../components/DatabaseSettings'
+import { AppDefaultsForm, NetworkForm, PodSizesForm } from '../components/PlatformSettings'
 import SecuritySection from '../components/SecuritySection'
 import CostSettings from '../components/CostSettings'
+import SecretStoresSection from '../components/SecretStoresSection'
+import InstanceEmailSettings from '../components/InstanceEmailSettings'
 import { PageHeader, Spinner, TabBar } from '../components/ui'
 
-const SETTINGS_TABS = ['general', 'teams', 'users', 'roles', 'audit', 'webhooks', 'integrations', 'ssl', 'security', 'cost', 'system'] as const
+const SETTINGS_TABS = ['general', 'teams', 'users', 'roles', 'audit', 'webhooks', 'notifications', 'integrations', 'platform', 'ssl', 'security', 'cost', 'system', 'backup'] as const
 type SettingsTab = typeof SETTINGS_TABS[number]
 
 export default function SettingsPage() {
@@ -35,10 +41,13 @@ export default function SettingsPage() {
     { key: 'users' as const, label: 'Users' },
     { key: 'roles' as const, label: 'Roles' },
     ...(isAdmin ? [
+      { key: 'platform' as const, label: 'Platform' },
       { key: 'ssl' as const, label: 'SSL Certificates' },
       { key: 'security' as const, label: 'Security' },
       { key: 'cost' as const, label: 'Cost' },
       { key: 'system' as const, label: 'System' },
+      { key: 'backup' as const, label: 'Backup' },
+      { key: 'notifications' as const, label: 'Notifications' },
       { key: 'integrations' as const, label: 'Integrations' },
       { key: 'audit' as const, label: 'Audit Log' },
       { key: 'webhooks' as const, label: 'Webhooks' },
@@ -92,9 +101,30 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {activeTab === 'platform' && isAdmin && (
+        <div className="space-y-8">
+          <SettingsSection
+            title="App defaults"
+            description="What apps get unless they set their own. The certificate they use by default is under SSL Certificates."
+          >
+            <AppDefaultsForm />
+          </SettingsSection>
+          <SettingsSection title="App sizes" description="The CPU and memory choices offered for apps and add-ons.">
+            <PodSizesForm />
+          </SettingsSection>
+          <SettingsSection
+            title="Access to Vesta"
+            description="How this dashboard is reached from outside. Its own hostname is set under SSL Certificates."
+          >
+            <NetworkForm />
+          </SettingsSection>
+        </div>
+      )}
+
       {activeTab === 'ssl' && isAdmin && (
         <div className="space-y-8">
           <UIDomainSettings />
+          <DashboardMiddlewares />
           <SettingsSection
             title="SSL Certificates"
             description="Certificate providers apps can issue TLS certificates from. Vesta creates these as cert-manager ClusterIssuers; the default is used by any app that does not pick its own."
@@ -119,6 +149,40 @@ export default function SettingsPage() {
       {activeTab === 'system' && isAdmin && (
         <div className="space-y-8">
           <SystemVersionSection />
+          <SettingsSection
+            title="Database"
+            description="Where Vesta keeps users, settings and history. Your apps' own databases are not affected."
+          >
+            <DatabaseSettings />
+          </SettingsSection>
+        </div>
+      )}
+
+      {activeTab === 'backup' && isAdmin && (
+        <div className="space-y-8">
+          <SettingsSection
+            title="Back up"
+            description="Save projects, apps, settings, secrets, certificates, users and API keys to one encrypted file, to restore in another cluster."
+          >
+            <CreateBackup />
+          </SettingsSection>
+          <SettingsSection
+            title="Restore"
+            description="Add a backup's contents to this installation. Nothing that already exists is changed, so it is safe to run again."
+          >
+            <RestoreBackup />
+          </SettingsSection>
+        </div>
+      )}
+
+      {activeTab === 'notifications' && isAdmin && (
+        <div className="space-y-8">
+          <SettingsSection
+            title="Email"
+            description="The mail server Vesta sends password resets and invites from. Deploy and build notifications are set up in each project."
+          >
+            <InstanceEmailSettings />
+          </SettingsSection>
         </div>
       )}
 
@@ -126,6 +190,7 @@ export default function SettingsPage() {
         <div className="space-y-8">
           <GitConnectionsSection />
           <GitHubAppSection />
+          <SecretStoresSection />
         </div>
       )}
     </div>
@@ -647,6 +712,18 @@ function APIKeysSection() {
 }
 
 // What is running, whether something newer exists, and the button that applies it.
+// Runs that add something rather than change the version say so in their job's name.
+function installedPart(run: { jobName: string }) {
+  if (run.jobName.startsWith('vesta-cert-manager-')) return 'cert-manager'
+  if (run.jobName.startsWith('vesta-cpanel-webhook-')) return 'cPanel DNS webhook'
+  return ''
+}
+
+function describeRun(run: { jobName: string; toVersion: string }) {
+  const part = installedPart(run)
+  return part ? `Installing ${part}` : `Upgrading to ${run.toVersion}`
+}
+
 function SystemVersionSection() {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
@@ -716,7 +793,7 @@ function SystemVersionSection() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm text-text-primary">
-              {running ? `Upgrading to ${progress?.current?.toVersion}...`
+              {running ? `${describeRun(progress!.current!)}…`
                 : status?.updateAvailable ? `Version ${status.latest} is available`
                 : 'Up to date'}
             </p>
@@ -738,7 +815,7 @@ function SystemVersionSection() {
           </div>
         </div>
 
-        {running && (
+        {running && !installedPart(progress!.current!) && (
           <p className="text-[11px] text-text-tertiary">
             The API restarts partway through, so this page may briefly fail to load. It will reconnect on its own.
           </p>
@@ -770,7 +847,7 @@ function SystemVersionSection() {
             {progress.history.slice(0, 5).map((h) => (
               <div key={h.id} className="flex items-center justify-between text-[11px] font-mono">
                 <span className="text-text-tertiary">
-                  {h.fromVersion || '?'} → {h.toVersion}
+                  {installedPart(h) || `${h.fromVersion || '?'} → ${h.toVersion}`}
                 </span>
                 <span className={
                   h.status === 'succeeded' ? 'text-status-running'
@@ -1496,6 +1573,7 @@ const AUDIT_ACTIONS: Record<string, { label: string; color: string }> = {
   delete_project: { label: 'Delete Project', color: 'bg-status-failed/10 text-status-failed' },
   create_env: { label: 'Create Env', color: 'bg-status-running/10 text-status-running' },
   delete_env: { label: 'Delete Env', color: 'bg-status-failed/10 text-status-failed' },
+  change_database: { label: 'Change Database', color: 'bg-status-pending/10 text-status-pending' },
   clone_env: { label: 'Clone Env', color: 'bg-surface-4 text-text-primary' },
   create_secret: { label: 'Create Secret', color: 'bg-status-running/10 text-status-running' },
   delete_secret: { label: 'Delete Secret', color: 'bg-status-failed/10 text-status-failed' },
@@ -1727,7 +1805,7 @@ function GitConnectionsSection() {
         <div className="flex items-center gap-3">
           <span className="text-[11px] text-text-tertiary font-mono">{connections.length}</span>
           <button onClick={() => setAdding(v => !v)} className="text-xs text-text-primary hover:underline underline-offset-4">
-            {adding ? 'Cancel' : '+ Add GitLab or Bitbucket'}
+            {adding ? 'Cancel' : '+ Add with access token'}
           </button>
         </div>
       </div>
@@ -1834,25 +1912,34 @@ function GitConnectionsSection() {
   )
 }
 
-// AddTokenConnectionForm connects GitLab or Bitbucket.
+type TokenProvider = 'github' | 'gitlab' | 'bitbucket'
+
+const TOKEN_PROVIDERS: Record<TokenProvider, { label: string; url: string; accountLabel: string; accountExample: string }> = {
+  github: { label: 'GitHub', url: 'https://github.com', accountLabel: 'Owner (optional)', accountExample: 'my-org' },
+  gitlab: { label: 'GitLab', url: 'https://gitlab.com', accountLabel: 'Group (optional)', accountExample: 'my-group' },
+  bitbucket: { label: 'Bitbucket', url: 'https://bitbucket.org', accountLabel: 'Workspace', accountExample: 'my-workspace' },
+}
+
+// AddTokenConnectionForm connects a git server with an access token.
 //
-// Neither has an equivalent of GitHub's App-manifest handshake -- access follows a token's
-// scope -- so connecting is storing a token and saying where it points. GitHub keeps its own
-// wizard below, because an App is created rather than pasted.
+// Access follows the token's scope, so connecting is storing a token and saying where it
+// points. GitHub can also be connected through an App, which has its own wizard below.
 function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
-  const [provider, setProvider] = useState<'gitlab' | 'bitbucket'>('gitlab')
+  const [provider, setProvider] = useState<TokenProvider>('github')
   const [displayName, setDisplayName] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [account, setAccount] = useState('')
   const [token, setToken] = useState('')
   const [webhookSecret, setWebhookSecret] = useState('')
-  const [created, setCreated] = useState<{ webhookPath: string } | null>(null)
+  const [created, setCreated] = useState<{ webhookPath: string; webhookSecret?: string } | null>(null)
+  const info = TOKEN_PROVIDERS[provider]
 
   const create = useMutation({
     mutationFn: () => api.createGitConnection({
       provider,
       displayName: displayName || undefined,
-      baseUrl: baseUrl || undefined,
+      // Hidden for GitHub, so a value typed for another provider must not be sent.
+      baseUrl: (provider !== 'github' && baseUrl) || undefined,
       account: account || undefined,
       token,
       webhookSecret: webhookSecret || undefined,
@@ -1866,11 +1953,19 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
     return (
       <div className="rounded-lg border border-border bg-surface-1 p-4 mb-4 space-y-2">
         <p className="text-xs text-text-primary">Connection added. Point its webhook here:</p>
-        <p className="font-mono text-xs text-text-primary break-all">{created.webhookPath}</p>
+        <p className="font-mono text-xs text-text-primary break-all">{window.location.origin}{created.webhookPath}</p>
+        {created.webhookSecret && (
+          <>
+            <p className="text-xs text-text-primary pt-1">With this secret, which is not shown again:</p>
+            <p className="font-mono text-xs text-text-primary break-all">{created.webhookSecret}</p>
+          </>
+        )}
         <p className="text-[11px] text-text-tertiary">
           {provider === 'bitbucket'
             ? 'Bitbucket Cloud cannot sign webhooks, so this URL is the only thing identifying the sender — treat it as a secret.'
-            : 'Set the same webhook token on the hook that you entered above.'}
+            : provider === 'github'
+              ? 'In each repository that should deploy on push, open Settings → Webhooks → Add webhook. Choose application/json as the content type and only the push event. If Vesta\'s API has its own hostname, use that instead.'
+              : 'Set the same webhook token on the hook that you entered above.'}
         </p>
         <button onClick={onDone} className="btn-ghost text-xs">Done</button>
       </div>
@@ -1887,11 +1982,10 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
           <label className="text-xs text-text-tertiary mb-1 block">Provider</label>
           <select
             value={provider}
-            onChange={e => setProvider(e.target.value as 'gitlab' | 'bitbucket')}
+            onChange={e => setProvider(e.target.value as TokenProvider)}
             className="input-field text-xs w-full"
           >
-            <option value="gitlab">GitLab</option>
-            <option value="bitbucket">Bitbucket</option>
+            {Object.entries(TOKEN_PROVIDERS).map(([key, p]) => <option key={key} value={key}>{p.label}</option>)}
           </select>
         </div>
         <div>
@@ -1900,35 +1994,40 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
             value={displayName}
             onChange={e => setDisplayName(e.target.value)}
             className="input-field text-xs w-full"
-            placeholder={provider === 'gitlab' ? 'GitLab' : 'Bitbucket'}
+            placeholder={info.label}
           />
         </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
+        {provider !== 'github' && <div>
           <label className="text-xs text-text-tertiary mb-1 block">Server URL</label>
           <input
             value={baseUrl}
             onChange={e => setBaseUrl(e.target.value)}
             className="input-field font-mono text-xs w-full"
-            placeholder={provider === 'gitlab' ? 'https://gitlab.com' : 'https://bitbucket.org'}
+            placeholder={info.url}
           />
           <p className="text-[11px] text-text-tertiary mt-1">
             Leave blank for the hosted service. Set it for self-managed
             {provider === 'gitlab' ? ' GitLab.' : ' Bitbucket Data Center.'}
           </p>
-        </div>
+        </div>}
         <div>
           <label className="text-xs text-text-tertiary mb-1 block">
-            {provider === 'gitlab' ? 'Group (optional)' : 'Workspace'}
+            {info.accountLabel}
           </label>
           <input
             value={account}
             onChange={e => setAccount(e.target.value)}
             className="input-field font-mono text-xs w-full"
-            placeholder={provider === 'gitlab' ? 'my-group' : 'my-workspace'}
+            placeholder={info.accountExample}
           />
+          {provider === 'github' && (
+            <p className="text-[11px] text-text-tertiary mt-1">
+              Fill this in if you connect GitHub more than once, so each repository uses the right one.
+            </p>
+          )}
           {provider === 'bitbucket' && (
             <p className="text-[11px] text-text-tertiary mt-1">
               Required on Bitbucket Cloud — repositories are listed per workspace.
@@ -1948,6 +2047,13 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
             placeholder="••••••••"
             required
           />
+          {provider === 'github' && (
+            <p className="text-[11px] text-text-tertiary mt-1">
+              A{' '}
+              <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer" className="underline underline-offset-2">fine-grained token</a>{' '}
+              with Contents: read and Commit statuses: write, or a classic token with the repo scope.
+            </p>
+          )}
         </div>
         <div>
           <label className="text-xs text-text-tertiary mb-1 block">Webhook secret</label>
@@ -1956,7 +2062,7 @@ function AddTokenConnectionForm({ onDone }: { onDone: () => void }) {
             value={webhookSecret}
             onChange={e => setWebhookSecret(e.target.value)}
             className="input-field text-xs w-full"
-            placeholder={provider === 'bitbucket' ? 'Data Center only' : 'recommended'}
+            placeholder={provider === 'bitbucket' ? 'Data Center only' : provider === 'github' ? 'generated if blank' : 'recommended'}
           />
         </div>
       </div>
@@ -2040,7 +2146,7 @@ function GitHubAppSection() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-medium text-text-primary">GitHub App</h3>
-          <p className="text-xs text-text-tertiary mt-1">Connect a GitHub App for automatic webhook delivery, private repo access, and commit status reporting.</p>
+          <p className="text-xs text-text-tertiary mt-1">Connect a GitHub App for automatic webhook delivery, private repo access, and commit status reporting. To use an access token instead, add one under Git Connections.</p>
         </div>
         {status?.configured && (
           <span className="px-2 py-1 bg-green-500/10 text-green-400 text-[11px] font-mono rounded">Connected</span>

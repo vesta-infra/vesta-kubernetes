@@ -10,6 +10,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -45,12 +46,22 @@ type BuildRequest struct {
 	ImageDest      string // full destination image:tag
 	RegistrySecret string // docker-registry secret name for push
 	GitSecretName  string // optional: secret with git credentials
+	ConnectionID   string // the git connection the app names; empty means look one up
 	TriggeredBy    string
+}
+
+// buildStore is the part of the database a build uses.
+type buildStore interface {
+	InsertBuild(ctx context.Context, b db.Build) (string, error)
+	GetBuild(ctx context.Context, id string) (*db.Build, error)
+	UpdateBuildStatus(ctx context.Context, id, status, errorMsg string) (bool, error)
+	OpenBuilds(ctx context.Context) ([]db.Build, error)
+	BuildSuperseded(ctx context.Context, b db.Build, finishedAt time.Time) (bool, error)
 }
 
 type Builder struct {
 	clientset kubernetes.Interface
-	db        *db.DB
+	db        buildStore
 	notifier  *Notifier
 	githubApp *GitHubAppService
 	providers *git.Registry
@@ -58,7 +69,10 @@ type Builder struct {
 	// connections resolves which connection serves a repository. A func rather than a
 	// handle on the database, so the builder keeps no opinion about where connections are
 	// stored and stays testable without one.
-	connections func(context.Context, git.RepoRef) (git.Connection, error)
+	connections func(context.Context, git.RepoRef, string) (git.Connection, error)
+
+	// pollEvery is how often a running build's Job is checked. Zero means the default.
+	pollEvery time.Duration
 }
 
 // SetProviders gives the builder the provider registry, so a clone credential comes with
@@ -111,6 +125,10 @@ func (b *Builder) TriggerBuild(ctx context.Context, req BuildRequest) (string, e
 	ephemeralSecret := ""
 	if req.GitSecretName == "" && req.Repository != "" {
 		cred, err := b.cloneCredential(ctx, req)
+		if err != nil {
+			// Normal for a public repository. For a private one this is why the clone fails.
+			log.Printf("[builder] building %s without git credentials: %v", req.AppID, err)
+		}
 		if err == nil && !cred.Empty() {
 			ephemeralSecret = fmt.Sprintf("git-token-%s", jobName)
 			if len(ephemeralSecret) > 63 {
@@ -161,13 +179,17 @@ func (b *Builder) TriggerBuild(ctx context.Context, req BuildRequest) (string, e
 
 	job, err := b.createBuildJob(req, jobName)
 	if err != nil {
-		b.db.UpdateBuildStatus(ctx, buildID, "failed", err.Error())
+		b.setBuildStatus(ctx, buildID, "failed", err.Error())
 		return buildID, fmt.Errorf("failed to create build job spec: %w", err)
+	}
+
+	if ephemeralSecret != "" {
+		job.Annotations[annotationGitSecret] = ephemeralSecret
 	}
 
 	createdJob, err := b.clientset.BatchV1().Jobs(buildNamespace).Create(ctx, job, metav1.CreateOptions{})
 	if err != nil {
-		b.db.UpdateBuildStatus(ctx, buildID, "failed", err.Error())
+		b.setBuildStatus(ctx, buildID, "failed", err.Error())
 		if ephemeralSecret != "" {
 			// The Job never existed, so nothing will ever collect the token.
 			b.deleteEphemeralSecret(ctx, ephemeralSecret)
@@ -185,7 +207,7 @@ func (b *Builder) TriggerBuild(ctx context.Context, req BuildRequest) (string, e
 		b.adoptEphemeralSecret(ctx, ephemeralSecret, createdJob)
 	}
 
-	b.db.UpdateBuildStatus(ctx, buildID, "running", "")
+	b.setBuildStatus(ctx, buildID, "running", "")
 
 	b.notifier.Send(ctx, NotificationEvent{
 		Type:        EventBuildStarted,
@@ -198,7 +220,10 @@ func (b *Builder) TriggerBuild(ctx context.Context, req BuildRequest) (string, e
 	})
 
 	// Watch the job in the background
-	go b.watchBuild(buildID, jobName, req, ephemeralSecret)
+	go b.watchBuild(&buildWatch{
+		build: db.Build{ID: buildID, AppID: req.AppID, Environment: req.Environment, JobName: jobName, CreatedAt: time.Now()},
+		req:   req, gitSecret: ephemeralSecret,
+	})
 
 	return buildID, nil
 }
@@ -443,6 +468,13 @@ func (b *Builder) createBuildJob(req BuildRequest, jobName string) (*batchv1.Job
 				"kubernetes.getvesta.sh/app":     req.AppID,
 				"kubernetes.getvesta.sh/project": req.ProjectID,
 			},
+			// What the builds table does not hold, so a restarted API can still report the
+			// outcome to the right git server.
+			Annotations: map[string]string{
+				annotationGitProvider:   req.Provider,
+				annotationGitHost:       req.Host,
+				annotationGitConnection: req.ConnectionID,
+			},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
@@ -470,99 +502,6 @@ func (b *Builder) createBuildJob(req BuildRequest, jobName string) (*batchv1.Job
 	}
 
 	return job, nil
-}
-
-// watchBuild polls the Job status and updates the DB + triggers deploy on success.
-func (b *Builder) watchBuild(buildID, jobName string, req BuildRequest, ephemeralSecret string) {
-	ctx := context.Background()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-
-	// Drop the git token as soon as the build stops needing it, rather than leaving it
-	// until the Job's hour-long TTL expires. The owner reference set at creation is the
-	// backstop for the case this defer cannot cover: if the API restarts, this goroutine
-	// dies with it and nothing here runs at all.
-	if ephemeralSecret != "" {
-		defer b.deleteEphemeralSecret(ctx, ephemeralSecret)
-	}
-
-	timeout := time.After(30 * time.Minute)
-
-	for {
-		select {
-		case <-timeout:
-			b.db.UpdateBuildStatus(ctx, buildID, "failed", "build timed out after 30 minutes")
-			b.notifier.Send(ctx, NotificationEvent{
-				Type:      EventBuildFailed,
-				ProjectID: req.ProjectID,
-				AppID:     req.AppID,
-				Message:   fmt.Sprintf("Build timed out for %s", req.AppID),
-			})
-			b.reportStatus(ctx, req, git.StateError, "Vesta build timed out after 30 minutes")
-			return
-
-		case <-ticker.C:
-			job, err := b.clientset.BatchV1().Jobs(buildNamespace).Get(ctx, jobName, metav1.GetOptions{})
-			if err != nil {
-				log.Printf("[builder] error checking job %s: %v", jobName, err)
-				continue
-			}
-
-			for _, cond := range job.Status.Conditions {
-				if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
-					b.db.UpdateBuildStatus(ctx, buildID, "success", "")
-					b.notifier.Send(ctx, NotificationEvent{
-						Type:        EventBuildSucceeded,
-						ProjectID:   req.ProjectID,
-						AppID:       req.AppID,
-						Environment: req.Environment,
-						Image:       req.ImageDest,
-						Message:     fmt.Sprintf("Build succeeded for %s — deploying %s", req.AppID, req.ImageDest),
-					})
-					// Auto-deploy: update the VestaApp image tag
-					b.onBuildSuccess(ctx, req)
-					b.reportStatus(ctx, req, git.StateSuccess, "Vesta build succeeded")
-					return
-				}
-
-				if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
-					errMsg := cond.Message
-					if errMsg == "" {
-						errMsg = "build job failed"
-					}
-					b.db.UpdateBuildStatus(ctx, buildID, "failed", errMsg)
-					b.notifier.Send(ctx, NotificationEvent{
-						Type:        EventBuildFailed,
-						ProjectID:   req.ProjectID,
-						AppID:       req.AppID,
-						Environment: req.Environment,
-						Message:     fmt.Sprintf("Build failed for %s: %s", req.AppID, errMsg),
-					})
-					b.reportStatus(ctx, req, git.StateFailed, truncateForStatus(errMsg))
-					return
-				}
-			}
-		}
-	}
-}
-
-// onBuildSuccess patches the VestaApp CRD to trigger the operator to deploy the new image.
-func (b *Builder) onBuildSuccess(ctx context.Context, req BuildRequest) {
-	// Extract the tag from the full image destination
-	parts := strings.SplitN(req.ImageDest, ":", 2)
-	if len(parts) != 2 {
-		log.Printf("[builder] cannot parse image tag from %s", req.ImageDest)
-		return
-	}
-	tag := parts[1]
-
-	if err := b.RecordCommitSHA(ctx, req.AppID, req.CommitSHA); err != nil {
-		log.Printf("[builder] failed to record commit SHA on VestaApp %s: %v", req.AppID, err)
-	}
-
-	if err := b.PinEnvironmentTag(ctx, req.AppID, req.Environment, tag); err != nil {
-		log.Printf("[builder] failed to update VestaApp %s after build: %v", req.AppID, err)
-	}
 }
 
 // PinEnvironmentTag points one environment at an image tag.
@@ -686,7 +625,7 @@ func (b *Builder) adoptEphemeralSecret(ctx context.Context, name string, job *ba
 
 func (b *Builder) deleteEphemeralSecret(ctx context.Context, name string) {
 	if err := b.clientset.CoreV1().Secrets(buildNamespace).
-		Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		log.Printf("[builder] could not delete ephemeral secret %s: %v", name, err)
 	}
 }
@@ -707,7 +646,19 @@ func (b *Builder) cloneCredential(ctx context.Context, req BuildRequest) (git.Cr
 	}
 
 	if p, ok := b.providers.Get(provider); ok {
-		return p.CredentialFor(ctx, git.Connection{Provider: provider, Host: ref.Host}, ref)
+		conn := git.Connection{Provider: ref.Provider, Host: ref.Host}
+		if b.connections != nil {
+			if conn, err = b.connections(ctx, ref, req.ConnectionID); err != nil {
+				return git.Credential{}, err
+			}
+		}
+		// The build sends this credential to the app's host, and an app can name any
+		// connection. Without this check one could have another server's token sent to a
+		// host of its choosing.
+		if conn.Provider != ref.Provider || !strings.EqualFold(conn.Host, ref.Host) {
+			return git.Credential{}, fmt.Errorf("its git connection is for %s, not %s", conn.Host, ref.Host)
+		}
+		return p.CredentialFor(ctx, conn, ref)
 	}
 
 	if b.githubApp != nil && b.githubApp.IsConfigured() && provider == git.ProviderGitHub {
@@ -750,7 +701,7 @@ func (b *Builder) reportStatus(ctx context.Context, req BuildRequest, state git.
 
 	conn := git.Connection{Provider: ref.Provider, Host: ref.Host}
 	if b.connections != nil {
-		if resolved, err := b.connections(ctx, ref); err == nil {
+		if resolved, err := b.connections(ctx, ref, req.ConnectionID); err == nil {
 			conn = resolved
 		}
 	}
@@ -762,7 +713,7 @@ func (b *Builder) reportStatus(ctx context.Context, req BuildRequest, state git.
 
 // SetConnectionResolver gives the builder a way to find the connection serving a repository,
 // so a status is reported through the credentials that repository actually belongs to.
-func (b *Builder) SetConnectionResolver(fn func(context.Context, git.RepoRef) (git.Connection, error)) {
+func (b *Builder) SetConnectionResolver(fn func(context.Context, git.RepoRef, string) (git.Connection, error)) {
 	b.connections = fn
 }
 

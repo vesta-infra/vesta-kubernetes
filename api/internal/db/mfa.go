@@ -420,6 +420,7 @@ func (d *DB) ResetUserMFA(ctx context.Context, userID string) error {
 		`DELETE FROM user_mfa_backup_codes WHERE user_id = $1`,
 		`DELETE FROM webauthn_sessions WHERE user_id = $1`,
 		`DELETE FROM mfa_reauth_grants WHERE user_id = $1`,
+		`DELETE FROM cluster_unlocks WHERE user_id = $1`,
 		// Clear the lockout too: a user whose factors were reset because they were
 		// locked out would otherwise still be serving the timer.
 		`DELETE FROM mfa_lockouts WHERE user_id = $1`,

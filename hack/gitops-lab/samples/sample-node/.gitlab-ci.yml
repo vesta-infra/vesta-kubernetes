@@ -1,0 +1,13 @@
+# VESTA_URL and VESTA_TOKEN come from the project's CI/CD variables.
+deploy:
+  image: docker.io/library/docker:28-cli
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
+  variables:
+    DOCKER_HOST: tcp://dind:2375
+    APP: ci-node
+    IMAGE: sample-node
+    MODE: pack
+    CI_NAME: gitlab-ci
+  script:
+    - SHA=$CI_COMMIT_SHA sh ci/build-and-deploy.sh

@@ -22,11 +22,14 @@ import (
 // two agree it is redundant; it is kept so the route list in main.go keeps showing intent.
 
 // apiKeyForbiddenPrefixes are routes an API key may never reach, whatever its scopes:
-// managing the account's own credentials. A leaked key must not be able to turn itself
+// managing the account's own credentials, and cluster access. A leaked key must not be able to turn itself
 // into the account by changing the password or the second factor.
 var apiKeyForbiddenPrefixes = []string{
 	"/api/v1/auth/mfa/",
 	"/api/v1/auth/reauth/",
+	// Cluster access is cluster-admin. It is for a person who has just proved who they are,
+	// which a key cannot do.
+	"/api/v1/cluster/",
 }
 
 var apiKeyForbiddenRoutes = map[route]bool{
@@ -141,7 +144,7 @@ func RequireAPIKeyScope() gin.HandlerFunc {
 		if required == nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"code":    403,
-				"message": "API keys cannot manage account credentials; sign in instead",
+				"message": "API keys cannot be used here; sign in instead",
 			})
 			return
 		}

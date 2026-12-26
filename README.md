@@ -20,13 +20,15 @@ Vesta consists of four components:
 - **Per-environment pod sizes** -- choose resource presets (small/medium/large/xlarge) per app per environment
 - **Health checks** -- configurable HTTP, TCP, or exec liveness & readiness probes
 - **Autoscaling** -- CPU, memory, and custom metric-based HPA with configurable behavior
+- **Config from git** -- describe apps in YAML, see what differs, and sync by hand or automatically
 - **Secrets management** -- Opaque, Docker registry, and TLS secrets with per-app bindings
+- **Secrets from Vault or OpenBao** -- shared secrets can read their values from a store you connect, and apps restart when one changes
 - **Project transfer** -- move a whole project to another Vesta instance in an encrypted bundle only that instance can open
 - **One-command install and upgrade** -- installer script, `vesta install`, or a single `helm install`; CRDs upgrade themselves
 - **Two-factor authentication** -- passkeys and authenticator apps, single-use recovery codes, and an optional policy requiring 2FA for admins
 - **Private registries** -- ImagePullSecrets at project, app, and environment levels
 - **Notifications** -- Slack, Discord, Google Chat, webhooks (HMAC-SHA256), and email (SMTP)
-- **Forgot password** -- email-based password reset (when an email channel is configured)
+- **Forgot password** -- email-based password reset, sent from the mail server under Settings -> Notifications
 - **Ingress** -- automatic ingress with optional TLS, from certificate providers you manage in the UI
 - **SSL providers** -- create Let's Encrypt, ZeroSSL, Buypass, Google Trust Services, custom ACME, private-CA or self-signed issuers from Settings, with HTTP-01 or DNS-01 validation, and pick one per app or per environment
 
@@ -37,13 +39,7 @@ Four ways in, in rough order of how quickly they get you to a running Vesta.
 ### 1. One command
 
 ```bash
-curl -fsSL https://get.vesta.sh | sh
-```
-
-(or, until that domain is live:)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/vesta-infra/vesta-kubernetes/develop/install-vesta.sh | sh
+curl -fsSL https://getvesta.sh/install.sh | sh
 ```
 
 Checks prerequisites, installs Vesta with a bundled PostgreSQL, waits for rollout, and
@@ -54,7 +50,7 @@ variables in [Installer variables](#installer-variables):
 VESTA_VERSION=0.7.0 \
 VESTA_NAMESPACE=vesta-system \
 VESTA_DATABASE_URL="postgres://user:pass@db:5432/vesta?sslmode=disable" \
-  sh -c "$(curl -fsSL https://raw.githubusercontent.com/vesta-infra/vesta-kubernetes/develop/install-vesta.sh)"
+  sh -c "$(curl -fsSL https://getvesta.sh/install.sh)"
 ```
 
 Set `VESTA_DRY_RUN=1` to print the helm command it would run and exit.
@@ -103,7 +99,8 @@ Everything else is handled — CRDs are applied by the chart, image tags come fr
 version, and the namespace is created for you. Pin the release with `--version 0.7.0`.
 
 The bundled database is a single-replica StatefulSet with a PVC. Fine for evaluation and
-small installs; it is still a database you have to back up.
+small installs; it is still a database you have to back up. Move to another one later under
+**Settings → System → Database**, which copies the data across.
 
 ### 3. Helm, with your own database
 
@@ -185,6 +182,8 @@ them all.
 | `crdManagement.image` | `registry.k8s.io/kubectl` | Image the CRD hook runs |
 | `selfUpdate.enabled` | `true` | Allow upgrading Vesta from the web UI |
 | `selfUpdate.helmImage` | `alpine/helm:3.16.3` | Image the upgrade Job runs helm from |
+| `clusterAccess.enabled` | `false` | [Full cluster access](#full-cluster-access) from the web UI. Creates a cluster-admin ServiceAccount |
+| `clusterAccess.terminalImage` | `alpine/k8s:1.33.4` | Image for the kubectl terminal. Needs a shell and kubectl |
 | `config.ingressClassName` | `""` | Ingress class for deployed apps |
 | `certManager.enabled` | `false` | Issue TLS certificates via cert-manager |
 | `config.domain` | `apps.getvesta.sh` | Default domain for app ingresses |
@@ -210,9 +209,12 @@ Set by the chart; listed for anyone running the API outside Kubernetes.
 | `VESTA_NAMESPACE` | no | Namespace Vesta is installed in, for version reporting and self-update |
 | `VESTA_RELEASE_NAME` | no | Helm release name, for self-update |
 | `VESTA_HELM_IMAGE` | no | Image the upgrade Job runs helm from |
-| `VESTA_PUBLIC_URL` | no | Externally reachable base URL, used to build links in email |
-| `VESTA_TRUSTED_PROXIES` | no | CIDRs whose `X-Forwarded-For` may be trusted. Unset trusts none |
-| `VESTA_ALLOWED_ORIGINS` | no | Browser origins allowed for WebSockets and passkeys |
+| `VESTA_PUBLIC_URL` | no | Externally reachable base URL, used to build links in email. Settings → Platform overrides it |
+| `VESTA_TRUSTED_PROXIES` | no | CIDRs whose `X-Forwarded-For` may be trusted. Unset trusts none. Settings → Platform overrides it |
+| `VESTA_ALLOWED_ORIGINS` | no | Browser origins allowed for WebSockets and passkeys. Settings → Platform overrides it |
+| `VESTA_CLUSTER_ACCESS_SERVICE_ACCOUNT` | no | ServiceAccount the Cluster pages act as. Unset turns them off |
+| `VESTA_CLUSTER_TERMINAL_IMAGE` | no | Image for the kubectl terminal |
+| `VESTA_CLUSTER_ACCESS_OWN_CREDENTIALS` | no | Development only: `true` browses with your own kubeconfig. Ignored inside a cluster |
 | `CERT_MANAGER_NAMESPACE` | no | Where cert-manager runs, for issuer credentials |
 
 ## Upgrading
@@ -315,6 +317,62 @@ curl -X POST https://<api-host>/api/v1/apps/my-app/deploy \
 ```bash
 vesta deploy my-app --tag v1.2.3 --env production
 ```
+
+### Creating and cloning apps
+
+A new app is created **stopped**, so its secrets, volumes and addons can be set up before
+anything runs. Press **Start** on its page, or call `POST /api/v1/apps/<app>/start`. Until
+that first start its cron jobs are held too, and deploying sets the image without running it.
+To skip this in automation, send `"start": true` when creating the app. Apps created from a
+template start straight away.
+
+Cloning an app or an environment leaves its hostnames, certificates and routing behind. A
+cloned app is created stopped. If your instance has a domain template, the clone still gets
+the hostname that template gives it.
+
+### Connecting GitHub without a GitHub App
+
+**Settings -> Integrations -> Add with access token** takes a fine-grained token with
+*Contents: read* and *Commit statuses: write*, or a classic one with the `repo` scope. It
+covers private repositories, the repository picker and build statuses. Unlike an App it does
+not deliver pushes by itself: add a webhook to each repository that should deploy on push,
+using the URL and secret shown after connecting. Only github.com is supported.
+
+### App config from git
+
+A project's apps can be described in YAML files in a git repository and synced from there,
+under **Config from git** on the project page or with `vesta config`.
+
+```bash
+vesta config export --project shop > apps.yaml              # commit this
+vesta config add acme/config --project shop --path deploy   # shows what would change
+vesta config sync --project shop
+```
+
+- Vesta manages only the settings the files mention. Leave image tags out, as the export
+  does, and `POST /apps/:id/deploy` keeps deciding what runs.
+- Syncing is by hand unless you turn on automatic sync, which applies an app when its
+  description in git changes. A change made in Vesta is shown, not undone.
+- Every app is tried on the cluster first, and nothing is applied if one is refused.
+- Only apps can be described. Secrets stay in Vesta.
+
+### Somewhere to keep your images
+
+Building from Git needs a registry to push to. **Templates -> Container Registry** sets one
+up for a project, either way ending with a registry credential to pick when creating an app:
+
+- **Host one here** runs the open-source `registry:2` in one of the project's environments.
+  It needs a hostname pointing at your ingress controller and a certificate your nodes trust,
+  because nodes pull images over HTTPS and cannot resolve in-cluster names. The login is
+  generated, and its password is shown once for use by outside CI.
+- **Use an existing one** stores the login for Docker Hub, GHCR, ECR, Harbor or any other
+  registry, and checks it. This is the same credential as under Secrets.
+
+Then set the app's image repository to `<registry host>/<name>` and choose the credential as
+its pull secret. Vesta's builds push with the first pull secret listed.
+
+Deleting the app does not delete the credential. To run one registry for the whole instance,
+installed with Vesta itself, use the chart's `containerRegistry` values instead.
 
 ### Two-factor authentication
 
@@ -552,6 +610,36 @@ Per environment, the list either inherits the app-level one or replaces it. An e
 is a replacement, not an absence — it is how one environment opts out of a middleware the
 app otherwise applies everywhere.
 
+Middlewares are a Traefik feature. On ingress-nginx, Vesta applies the ones with a faithful
+equivalent as annotations: `rateLimit`, `basicAuth`, `ipAllowList`, and the CORS settings of
+`headers`. The rest do nothing there, and the app's Middlewares section says so. NGINX also
+differs in a few ways:
+
+- It runs its checks in its own order, not the order listed.
+- `rateLimit` and `ipAllowList` go by client IP. Behind a load balancer, set
+  `use-forwarded-headers` on ingress-nginx first, or an allow list can block everyone.
+- Several allow lists admit only addresses on all of them. Only the first `basicAuth` and the
+  first CORS configuration are used.
+- `basicAuth` holds an NGINX worker for around 65 ms per request, because passwords are stored
+  as bcrypt, and every app behind that NGINX waits. In a test with one worker, 8 busy clients
+  slowed an unrelated page from 1 ms to about 470 ms. Keep it to low-traffic apps.
+
+[ingress-nginx was retired in March 2026](https://www.kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/)
+and gets no security fixes. Prefer Traefik for new installs.
+
+`rateLimit` needs an `average`. Set `burst` too: Traefik's default of 1 rejects ordinary
+pages that load several files at once. Behind load balancers or a CDN, set
+`sourceCriterion.ipDepth` to how many there are, or every visitor shares one limit, and
+have Traefik trust their `X-Forwarded-For` header:
+
+```json
+{
+  "name": "api-limit",
+  "type": "rateLimit",
+  "config": { "average": 20, "burst": 50, "sourceCriterion": { "ipDepth": 1 } }
+}
+```
+
 `basicAuth` takes usernames and passwords directly:
 
 ```json
@@ -572,6 +660,13 @@ revoke access.
 
 If you would rather manage the htpasswd data yourself, set `secretName` instead and Vesta
 leaves that Secret alone. Setting both is refused rather than silently preferring one.
+
+**Vesta's own domain** can have middlewares too: **Settings → SSL Certificates → Dashboard
+Middlewares**, for admins. They cover everything on that hostname, including git webhooks and
+CI calls to the API. `basicAuth` and `stripPrefix` are not offered there, because they would
+break signing in. If an allow list shuts you out, port-forward to the dashboard's service,
+which skips the ingress, and remove it. Only admins can edit a middleware while it is in use
+there. A separate `api.ingress` hostname is not covered; set annotations on it in Helm.
 
 Middleware is a Traefik feature. On another ingress class the middleware reports itself
 inactive with the reason, rather than accepting configuration that would never take effect.
@@ -645,6 +740,35 @@ off entirely — see [HTTPS redirects](#https-redirects). That removes Vesta's d
 the annotation, though any middleware you attach yourself is still subject to the same
 mismatch.
 
+### Full cluster access
+
+Off by default. When on, instance admins get a **Cluster** page showing every resource in the
+cluster, custom ones included, with YAML editing, events, pod logs and a `kubectl` terminal.
+
+```bash
+vesta cluster-access enable     # and: vesta cluster-access disable
+```
+
+That runs `helm upgrade` with `clusterAccess.enabled=true` on the version you already have. Your
+own kubeconfig needs cluster-admin rights.
+
+**Turning it on makes Vesta as powerful as a cluster admin.** Anyone who takes over an instance
+admin's account, or the Vesta API, can then reach everything in the cluster. What limits it:
+
+- The rights belong to a separate ServiceAccount. The one Vesta normally runs as is unchanged,
+  apart from being allowed to request tokens for the new one. Those last an hour and are not
+  stored. Disabling removes the account.
+- Only instance admins who are signed in can use it. API keys are refused, whatever their scope.
+- Changing or deleting anything, showing Secret values and opening the terminal need your
+  password or passkey again, which lasts 30 minutes.
+- Those actions are in the audit log. Commands typed in the terminal are not, only that it was
+  opened.
+
+The terminal is a pod in Vesta's namespace. It is removed when you close it, or within minutes
+if the connection is lost, and never lives longer than 4 hours. Editing something Vesta manages,
+such as an app's Deployment, is undone the next time the operator checks it: change the app
+instead.
+
 ### Pod sizes
 
 Apps pick a resource preset rather than setting requests and limits by hand. Two families
@@ -682,6 +806,26 @@ pastes back through **Import .env** unchanged.
 
 Secrets expose the button only once values are revealed, so it carries the same
 admin-or-project-owner gate and 30-second auto-hide as the reveal itself.
+
+### Secrets from Vault or OpenBao
+
+An administrator connects a server under **Settings -> Integrations -> Secret stores** and
+chooses the projects that may use it. A shared secret can then name a path in it instead of
+holding values.
+
+- The operator reads the values, every five minutes unless the store says otherwise, into the
+  Kubernetes Secret apps already use. Apps restart only when a value changed.
+- If the store cannot be read, or a value has gone from it, the last values stay in use and
+  the secret shows why.
+- `{environment}` in a path, and `{project}` in the store's path prefix, are filled in by the
+  operator. It takes them from the namespace, so a project cannot read another's by naming it.
+- Kubernetes sign-in uses a token issued only for the audience `vault`, which the cluster
+  itself does not accept. The Vault role must set `audience=vault`.
+- The values are in no Vesta object and no project export. A backup of the whole installation
+  carries the store's credential, encrypted, like the others.
+
+In the cluster, a store is a `VestaSecretStore` in `vesta-system`, and a shared secret is a
+`VestaSecret` with `spec.externalSecret`.
 
 ### Moving a project to another Vesta instance
 
@@ -728,6 +872,42 @@ Notes:
   reports what was created and leaves it in place rather than deleting more than it made.
 - Losing `vesta-instance-identity` makes every bundle previously sealed for that instance
   permanently unreadable. Back it up alongside your database.
+
+### Backing up the whole installation
+
+A backup is one file holding the whole Vesta installation, encrypted with a passphrase. Use
+it to move to a new cluster, or to recover when the old one is gone. Unlike a project
+bundle, it does not need the target to exist yet.
+
+```bash
+vesta backup create --out vesta-backup.json              # asks for a passphrase
+vesta backup restore vesta-backup.json --preview         # on the new installation
+vesta backup restore vesta-backup.json
+vesta backup start-apps                                  # once your data is loaded
+```
+
+The same is in the UI under **Settings → Backup**. In scripts, give the passphrase with
+`--passphrase-file` or `VESTA_BACKUP_PASSPHRASE`, and use an API key with the admin scope.
+
+| In the backup | Not in the backup |
+|---|---|
+| Projects, environments, apps and their rollback history | **Data in add-ons and volumes**: back that up separately |
+| Env vars, secrets, registry credentials, add-on passwords | Container images |
+| TLS certificates and SSL providers made in Vesta | SSL providers made outside Vesta |
+| Middlewares, log drains, git connections and config sources | Helm values, such as your domain and database settings |
+| Users, passwords, second factors, teams, roles, API keys | Audit log, build and notification history, cost history |
+| Notification channels, alert rules, pending scheduled deploys | |
+
+- **Nothing that exists is changed**, so a restore can be run again after a failure.
+- **Apps come back stopped**, with their cron jobs held, so you can load databases first.
+  `--start-apps` skips that. Do not use it while the old cluster still runs, or both will do
+  the same work.
+- A user who already has an account on the new installation, by email or username, keeps that
+  account and its password. Their projects, teams and API keys are attached to it.
+- API keys keep working, so CI needs no change if the domain stays the same.
+- Passkeys only work if Vesta keeps the same domain.
+- **The file and passphrase together give access to everything Vesta holds.** Keep them
+  apart. A lost passphrase cannot be recovered.
 
 ## Installing the CLI
 
@@ -800,10 +980,13 @@ with sudo rather than failing obscurely. Windows is not supported yet — downlo
 | `vesta install` | Install the platform with Helm |
 | `vesta upgrade` | Upgrade the platform; CRDs come with it |
 | `vesta status` | Running versions, and whether an update is available |
+| `vesta cluster-access enable/disable` | Turn [full cluster access](#full-cluster-access) in the web UI on or off |
 | `vesta self-update` | Replace this binary with the latest release |
 | `vesta apps` / `vesta deploy` | Manage and deploy applications |
 | `vesta builds` / `vesta build` | Trigger and inspect builds |
 | `vesta project export/import` | Move a project between instances |
+| `vesta backup create/restore/start-apps` | [Back up the whole installation](#backing-up-the-whole-installation) and restore it elsewhere |
+| `vesta config` | [Keep apps in git as YAML](#app-config-from-git) and sync them |
 | `vesta secrets` | Manage secrets (values are write-only) |
 | `vesta version` | Print the CLI version |
 
@@ -874,5 +1057,4 @@ EOF
 
 ## License
 
-GPL-3.0
- 
+[GPL-3.0](LICENSE)

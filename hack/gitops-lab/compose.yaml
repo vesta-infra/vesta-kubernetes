@@ -1,0 +1,199 @@
+# Local GitOps lab: open-source git servers and CI, pointed at a locally running Vesta.
+#
+# Vesta does not host any of this. It is a test bench: push to a repo here, and watch
+# whether Vesta (API on the host, operator + builds in the kind cluster) deploys it.
+#
+# Everything joins the podman network "kind", the one the kind node lives on, so:
+#   - kind pods and the node resolve gitea, registry, gitlab by container name
+#   - these containers reach the host-run Vesta API at host.containers.internal:${VESTA_PORT}
+#
+# Gitea listens on 3300 inside and outside, so http://gitea:3300 is the same URL in the
+# network and in your browser (add "127.0.0.1 gitea" to /etc/hosts). A different host port
+# would make clone URLs and OAuth redirects disagree depending on who reads them.
+#
+#   podman compose -f hack/gitops-lab/compose.yaml up -d                 # gitea + actions + registry
+#   podman compose -f hack/gitops-lab/compose.yaml --profile woodpecker up -d
+#   podman compose -f hack/gitops-lab/compose.yaml --profile gitlab up -d   # needs ~4 GB free
+
+name: gitops-lab
+
+networks:
+  kind:
+    external: true
+
+volumes:
+  gitea-data:
+  runner-data:
+  dind-data:
+  registry-data:
+  vesta-db:
+  woodpecker-data:
+  gitlab-config:
+  gitlab-data:
+  gitlab-logs:
+  gitlab-runner:
+
+services:
+  gitea:
+    image: docker.io/gitea/gitea:28.5.0
+    container_name: gitea
+    hostname: gitea
+    networks: [kind]
+    ports:
+      - "3300:3300"
+      - "2222:2222"
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__HTTP_PORT: "3300"
+      GITEA__server__DOMAIN: gitea
+      GITEA__server__ROOT_URL: http://gitea:3300/
+      GITEA__server__SSH_DOMAIN: gitea
+      GITEA__server__SSH_PORT: "2222"
+      GITEA__server__SSH_LISTEN_PORT: "2222"
+      GITEA__server__START_SSH_SERVER: "true"
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__actions__ENABLED: "true"
+      # Webhooks to the Vesta API on the host, which resolves to a private address. Gitea
+      # refuses private targets by default.
+      GITEA__security__ALLOWED_HOST_LIST: host.containers.internal,192.168.127.254/32
+      # Woodpecker reaches Gitea by name for OAuth; allow it as a redirect target.
+      GITEA__oauth2__ENABLED: "true"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3300/api/healthz"]
+      interval: 10s
+      retries: 20
+
+  # Docker daemon the CI jobs build images with. Gitea Actions and Woodpecker share it.
+  # Jobs run with the runner's "host" network, i.e. inside this container's namespace, so
+  # they see the kind network (registry, gitea) and can talk to this daemon on 127.0.0.1.
+  dind:
+    image: docker.io/library/docker:28-dind
+    container_name: lab-dind
+    hostname: dind
+    privileged: true
+    networks: [kind]
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    command: ["--tls=false", "--insecure-registry=registry:5000"]
+    volumes:
+      - dind-data:/var/lib/docker
+
+  gitea-runner:
+    image: docker.io/gitea/act_runner:0.6.1
+    container_name: gitea-runner
+    networks: [kind]
+    depends_on: [gitea, dind]
+    environment:
+      # The image registers itself on first start, then runs. The token comes from
+      # setup/gitea-bootstrap.sh via .env.
+      DOCKER_HOST: tcp://dind:2375
+      CONFIG_FILE: /config.yaml
+      GITEA_INSTANCE_URL: http://gitea:3300
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_TOKEN:-}
+      GITEA_RUNNER_NAME: lab-runner
+      GITEA_RUNNER_LABELS: docker:docker://docker.io/library/docker:28-cli
+    volumes:
+      - runner-data:/data
+      - ./runner/config.yaml:/config.yaml:ro
+
+  # Plain-HTTP registry CI pushes to and the kind node pulls from. See setup/kind-registry.md
+  # for the one containerd setting the node needs to pull from it.
+  registry:
+    image: docker.io/library/registry:2
+    container_name: registry
+    hostname: registry
+    networks: [kind]
+    # 5000 on the Mac is AirPlay; 5050 for looking at it from the host.
+    ports:
+      - "5050:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+
+  # The lab's own Vesta database, separate from the dev one on 5433.
+  vesta-db:
+    image: docker.io/library/postgres:16-alpine
+    container_name: lab-vesta-db
+    networks: [kind]
+    ports:
+      - "127.0.0.1:5434:5432"
+    environment:
+      POSTGRES_DB: vesta
+      POSTGRES_USER: vesta
+      POSTGRES_PASSWORD: vesta-lab
+    volumes:
+      - vesta-db:/var/lib/postgresql/data
+
+  # ---------------------------------------------------------------- woodpecker profile
+  woodpecker-server:
+    profiles: [woodpecker]
+    image: docker.io/woodpeckerci/woodpecker-server:v3
+    container_name: woodpecker-server
+    hostname: woodpecker
+    networks: [kind]
+    depends_on: [gitea]
+    ports:
+      - "8000:8000"
+    environment:
+      WOODPECKER_HOST: http://woodpecker:8000
+      WOODPECKER_OPEN: "true"
+      WOODPECKER_ADMIN: labadmin
+      WOODPECKER_AGENT_SECRET: ${WOODPECKER_AGENT_SECRET:-lab-agent-secret-change-me}
+      WOODPECKER_GITEA: "true"
+      WOODPECKER_GITEA_URL: http://gitea:3300
+      WOODPECKER_GITEA_CLIENT: ${WOODPECKER_GITEA_CLIENT:-}
+      WOODPECKER_GITEA_SECRET: ${WOODPECKER_GITEA_SECRET:-}
+    volumes:
+      - woodpecker-data:/var/lib/woodpecker
+
+  woodpecker-agent:
+    profiles: [woodpecker]
+    image: docker.io/woodpeckerci/woodpecker-agent:v3
+    container_name: woodpecker-agent
+    networks: [kind]
+    depends_on: [woodpecker-server, dind]
+    environment:
+      WOODPECKER_SERVER: woodpecker:9000
+      WOODPECKER_AGENT_SECRET: ${WOODPECKER_AGENT_SECRET:-lab-agent-secret-change-me}
+      WOODPECKER_BACKEND: docker
+      DOCKER_HOST: tcp://dind:2375
+
+  # -------------------------------------------------------------------- gitlab profile
+  # Heavy: GitLab CE wants ~4 GB. The podman machine has 4.7 GB shared with kind, so stop
+  # the woodpecker profile (or grow the machine) before starting this.
+  gitlab:
+    profiles: [gitlab]
+    image: docker.io/gitlab/gitlab-ce:latest
+    container_name: gitlab
+    hostname: gitlab
+    networks: [kind]
+    shm_size: 256m
+    ports:
+      - "8929:8929"
+    environment:
+      GITLAB_ROOT_PASSWORD: ${GITLAB_ROOT_PASSWORD:-lab-password-change-me}
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url 'http://gitlab:8929'
+        puma['worker_processes'] = 0
+        sidekiq['concurrency'] = 5
+        prometheus_monitoring['enable'] = false
+        gitlab_rails['allow_local_requests_from_web_hooks_and_services'] = true
+    volumes:
+      - gitlab-config:/etc/gitlab
+      - gitlab-logs:/var/log/gitlab
+      - gitlab-data:/var/opt/gitlab
+
+  gitlab-runner:
+    profiles: [gitlab]
+    image: docker.io/gitlab/gitlab-runner:latest
+    container_name: gitlab-runner
+    networks: [kind]
+    depends_on: [gitlab, dind]
+    environment:
+      DOCKER_HOST: tcp://dind:2375
+    volumes:
+      - gitlab-runner:/etc/gitlab-runner

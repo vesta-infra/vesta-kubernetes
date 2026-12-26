@@ -1,6 +1,20 @@
 package handlers
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"kubernetes.getvesta.sh/api/internal/git"
+	"kubernetes.getvesta.sh/api/internal/services"
+)
 
 // The host and the API base must agree, which is why only one is asked for. Two fields that
 // have to match are two fields that can disagree -- and a connection whose host does not
@@ -61,5 +75,51 @@ func TestConnectionEndpointRejectsGarbage(t *testing.T) {
 		if host, base, err := connectionEndpoint("gitlab", bad); err == nil {
 			t.Errorf("connectionEndpoint(gitlab, %q) = (%q, %q), want an error", bad, host, base)
 		}
+	}
+}
+
+// fakeGitHub answers a token check with a fixed error.
+type fakeGitHub struct {
+	git.Provider
+	check error
+}
+
+func (fakeGitHub) Kind() string                               { return git.ProviderGitHub }
+func (f fakeGitHub) CheckToken(context.Context, string) error { return f.check }
+
+func TestRefusedGitHubTokenIsNotStored(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  string
+		check error
+	}{
+		"rejected by GitHub": {`{"provider":"github","token":"bad"}`, services.ErrTokenRejected},
+		"enterprise server":  {`{"provider":"github","token":"t","baseUrl":"https://github.acme.example"}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEnvHandler(t)
+			clientset := fake.NewSimpleClientset()
+			h.K8s.Clientset = clientset
+			h.GitProviders = git.NewRegistry(fakeGitHub{check: tc.check})
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/", strings.NewReader(tc.body))
+			h.CreateGitConnection(c)
+			if w.Code != http.StatusBadRequest || len(clientset.Actions()) != 0 {
+				t.Errorf("%d %s, cluster calls %v", w.Code, w.Body, clientset.Actions())
+			}
+		})
+	}
+}
+
+func TestWebhookSecretOfAGitHubTokenConnection(t *testing.T) {
+	h := newEnvHandler(t)
+	clientset := fake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "vesta-git-1", Namespace: vestaSystemNS},
+		Data:       map[string][]byte{"token": []byte("t"), "webhook-secret": []byte("hush")}})
+	h.K8s.Clientset = clientset
+	h.GitHubApp = services.NewGitHubAppService(clientset)
+	conn := git.Connection{Provider: "github", SecretName: "vesta-git-1", Metadata: map[string]string{git.AuthKey: git.AuthToken}}
+	if got := h.webhookSecretFor(context.Background(), conn); got != "hush" {
+		t.Errorf("secret %q; every push would be refused", got)
 	}
 }

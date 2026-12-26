@@ -281,6 +281,17 @@ selfUpdate:
   # cluster; the Job has no other way to obtain helm.
   helmImage: alpine/helm:3.16.3
 
+# -- Full cluster access from the web UI: nodes, volumes and every other resource, with
+# editing and a kubectl terminal, for instance admins only.
+#
+# Off by default. Turning it on creates a ServiceAccount bound to cluster-admin, which the
+# API can get short-lived tokens for. Anyone who takes over the API or an admin's account
+# can then reach the whole cluster, so leave it off if you do not need it.
+clusterAccess:
+  enabled: false
+  # -- Image for the kubectl terminal. Needs a shell and kubectl.
+  terminalImage: alpine/k8s:1.33.4
+
 # -- Optional bundled PostgreSQL, for evaluation and small installs.
 #
 # Off by default: a database inside the cluster is one you have to back up, upgrade and

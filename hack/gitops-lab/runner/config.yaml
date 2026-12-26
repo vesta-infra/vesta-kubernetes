@@ -1,0 +1,25 @@
+# gitea-runner config for the lab.
+log:
+  level: info
+runner:
+  file: /data/.runner
+  capacity: 1
+  timeout: 1h
+  # Small, and on Docker Hub. No Node, so workflows use plain run steps, not JS actions.
+  labels:
+    - docker:docker://docker.io/library/docker:28-cli
+  # Visible to every job. Jobs share the dind container's network namespace (network: host
+  # below), so the daemon is on loopback and registry/gitea resolve by name.
+  envs:
+    DOCKER_HOST: tcp://127.0.0.1:2375
+cache:
+  enabled: false
+container:
+  # "host" here means the host of the docker daemon the runner talks to: the dind
+  # container, which sits on the kind network. Job containers therefore reach registry:5000,
+  # gitea:3300 and host.containers.internal (the Vesta API) without extra wiring.
+  network: host
+  privileged: false
+  # The daemon is reached over TCP from DOCKER_HOST above; do not try to mount a socket.
+  docker_host: "-"
+  force_pull: false

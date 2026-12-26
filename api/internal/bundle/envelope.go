@@ -54,6 +54,8 @@ type SharedSecretEntry struct {
 	Name         string            `json:"name"`
 	Environments []string          `json:"environments,omitempty"`
 	Data         map[string]string `json:"data,omitempty"`
+	// External says where a secret store holds the values, which are then not in the bundle.
+	External map[string]interface{} `json:"external,omitempty"`
 }
 
 // RegistrySecretEntry carries image-pull credentials. These live in vesta-system and are

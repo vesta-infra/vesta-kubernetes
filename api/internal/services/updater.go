@@ -24,6 +24,13 @@ const (
 	// updateJobTimeout bounds the Job. Long enough for image pulls on a slow network,
 	// short enough that a wedged upgrade eventually reports failure instead of hanging.
 	updateJobTimeout = 20 * time.Minute
+
+	// cert-manager is pinned like Vesta's own chart is fixed: which software runs with the
+	// upgrader's rights is decided here and not by a request.
+	certManagerChart   = "oci://quay.io/jetstack/charts/cert-manager"
+	CertManagerVersion = "v1.21.4"
+	// CertManagerPurpose marks the Job that installs it, in its name.
+	CertManagerPurpose = "cert-manager"
 )
 
 // UpdateRequest describes an upgrade of Vesta itself.
@@ -76,34 +83,57 @@ func releaseName() string {
 // so the process that started it will usually be gone before the Job finishes; the
 // watcher below reconciles the outcome after the new process comes up.
 func (u *Updater) Start(ctx context.Context, req UpdateRequest) (string, error) {
-	if running, err := u.DB.RunningUpdate(ctx); err == nil && running != nil {
-		return "", fmt.Errorf("an upgrade to %s is already running", running.ToVersion)
-	}
-
 	jobName := fmt.Sprintf("vesta-upgrade-%s-%d", strings.ReplaceAll(req.Version, ".", "-"), time.Now().Unix())
 	if req.Purpose != "" {
 		jobName = fmt.Sprintf("vesta-%s-%d", req.Purpose, time.Now().Unix())
 	}
 
-	if _, err := u.DB.CreateUpdateRecord(ctx, u.FromVersion, req.Version, jobName, req.TriggeredBy); err != nil {
+	return u.launch(ctx, req.Namespace, req.Version, req.TriggeredBy, u.buildJob(jobName, req))
+}
+
+// InstallCertManager starts a Job that installs cert-manager into its own namespace, as a
+// Helm release of its own, and returns the Job's name.
+func (u *Updater) InstallCertManager(ctx context.Context, namespace, target, triggeredBy string) (string, error) {
+	jobName := fmt.Sprintf("vesta-%s-%d", CertManagerPurpose, time.Now().Unix())
+	return u.launch(ctx, namespace, u.FromVersion, triggeredBy, helmJob(jobName, namespace, certManagerScript(target)))
+}
+
+func certManagerScript(target string) string {
+	// upgrade --install, so that trying again after a failure picks up where it stopped.
+	return fmt.Sprintf(`set -eu
+echo "Installing cert-manager %s..."
+helm upgrade --install cert-manager %s \
+  --version %s \
+  --namespace %s \
+  --create-namespace \
+  --set crds.enabled=true \
+  --wait \
+  --timeout 10m
+echo "Installed."`, CertManagerVersion, certManagerChart, CertManagerVersion, shellQuote(target))
+}
+
+// launch records a run and creates its Job. One at a time: they share the upgrader and,
+// mostly, the release.
+func (u *Updater) launch(ctx context.Context, namespace, version, triggeredBy string, job *batchv1.Job) (string, error) {
+	if running, err := u.DB.RunningUpdate(ctx); err == nil && running != nil {
+		if strings.HasPrefix(running.JobName, "vesta-"+CertManagerPurpose+"-") {
+			return "", fmt.Errorf("installing cert-manager is already running")
+		}
+		return "", fmt.Errorf("an upgrade to %s is already running", running.ToVersion)
+	}
+	if _, err := u.DB.CreateUpdateRecord(ctx, u.FromVersion, version, job.Name, triggeredBy); err != nil {
 		return "", fmt.Errorf("recording upgrade: %w", err)
 	}
-
-	job := u.buildJob(jobName, req)
-	if _, err := u.Clientset.BatchV1().Jobs(req.Namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
-		u.DB.FinishUpdateRecord(ctx, jobName, "failed", err.Error())
+	if _, err := u.Clientset.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		u.DB.FinishUpdateRecord(ctx, job.Name, "failed", err.Error())
 		return "", fmt.Errorf("creating upgrade job: %w", err)
 	}
 
-	go u.watch(jobName, req.Namespace)
-	return jobName, nil
+	go u.watch(job.Name, namespace)
+	return job.Name, nil
 }
 
 func (u *Updater) buildJob(jobName string, req UpdateRequest) *batchv1.Job {
-	backoff := int32(0) // A failed upgrade must not be retried automatically.
-	ttl := int32(86400) // Keep it a day so the logs are there to read afterwards.
-	deadline := int64(updateJobTimeout.Seconds())
-
 	// --reset-then-reuse-values, not --reuse-values: the latter carries the old values
 	// forward wholesale and silently drops new chart defaults, which is how an upgrade
 	// ends up running new images against last release's configuration.
@@ -122,11 +152,19 @@ helm upgrade %s %s \
   --timeout 15m
 echo "Upgrade complete."`,
 		releaseName(), req.Version, releaseName(), chartRef, req.Version, req.Namespace, sets.String())
+	return helmJob(jobName, req.Namespace, script)
+}
+
+// helmJob runs a script in the helm image as the upgrader.
+func helmJob(jobName, namespace, script string) *batchv1.Job {
+	backoff := int32(0) // A failed upgrade must not be retried automatically.
+	ttl := int32(86400) // Keep it a day so the logs are there to read afterwards.
+	deadline := int64(updateJobTimeout.Seconds())
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
-			Namespace: req.Namespace,
+			Namespace: namespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/part-of":      "vesta",
 				"app.kubernetes.io/component":    "upgrade",

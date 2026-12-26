@@ -53,6 +53,11 @@ check_prereqs() {
   if [ -n "$server" ] && [ "$server" -lt 27 ]; then
     die "Kubernetes 1.27 or newer is required (cluster reports 1.${server})"
   fi
+
+  # A database chosen in the UI wins over the chart's, so the variable would do nothing.
+  if [ -n "${VESTA_DATABASE_URL:-}" ] && kubectl get secret "${RELEASE}-database" -n "$NAMESPACE" >/dev/null 2>&1; then
+    die "VESTA_DATABASE_URL has no effect here: this installation's database was set in the UI. Change it under Settings -> System -> Database."
+  fi
 }
 
 # ensure_namespace creates the target namespace already carrying the metadata Helm uses to
@@ -155,18 +160,15 @@ main() {
   log "    kubectl port-forward -n ${NAMESPACE} svc/${RELEASE}-ui 8080:80"
   log "    then visit http://localhost:8080/setup to create the first admin account."
   log ""
+  log "  Everything else is set up there. Under Settings -> SSL Certificates, install"
+  log "  cert-manager if you do not have it, then give Vesta a hostname of its own."
+  log ""
   if [ -z "${VESTA_DATABASE_URL:-}" ]; then
     log "  Note: a bundled PostgreSQL was deployed. It is fine for evaluation, but it is"
     log "  a database you have to back up and operate."
     log ""
-    log "  To move to a managed database later, dump this one first -- re-running with"
-    log "  VESTA_DATABASE_URL switches the connection but copies nothing, and Vesta's"
-    log "  users, teams, tokens and audit history live in it:"
-    log ""
-    log "    kubectl exec -n ${NAMESPACE} ${RELEASE}-postgres-0 -- \\"
-    log "      env PGPASSWORD=\$(kubectl get secret ${RELEASE}-postgres -n ${NAMESPACE} \\"
-    log "      -o jsonpath='{.data.password}' | base64 -d) \\"
-    log "      pg_dump -U vesta -d vesta --no-owner --no-acl > vesta-dump.sql"
+    log "  To move to a managed one later, use Settings -> System -> Database. It copies"
+    log "  Vesta's data across and switches over."
     log ""
   fi
 }

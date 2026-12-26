@@ -11,9 +11,8 @@ metadata:
     {{- if .Values.api.ingress.clusterIssuer }}
     cert-manager.io/cluster-issuer: {{ .Values.api.ingress.clusterIssuer }}
     {{- end }}
-    {{- with .Values.api.ingress.annotations }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- /* NGINX refuses uploads over 1 MB by default, and a backup can be larger. */}}
+    {{- toYaml (merge (dict) (default dict .Values.api.ingress.annotations) (dict "nginx.ingress.kubernetes.io/proxy-body-size" "64m")) | nindent 4 }}
 spec:
   {{- with (default .Values.config.ingressClassName .Values.api.ingress.ingressClassName) }}
   ingressClassName: {{ . }}

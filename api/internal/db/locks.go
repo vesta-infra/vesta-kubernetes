@@ -24,6 +24,11 @@ const (
 	// every figure on the page, which is worse than missing a sample: the numbers would be
 	// wrong rather than incomplete.
 	AdvisoryLockCostSampler int64 = 8_100_002
+	// AdvisoryLockAppMonitor guards the watch on deploys and alert rules, so two replicas do
+	// not announce the same thing twice.
+	AdvisoryLockAppMonitor int64 = 8_100_003
+	// AdvisoryLockCertificateMonitor does the same for the watch on certificates.
+	AdvisoryLockCertificateMonitor int64 = 8_100_004
 )
 
 // TryAdvisoryLock takes a session-scoped advisory lock without blocking.

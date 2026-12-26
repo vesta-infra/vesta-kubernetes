@@ -26,6 +26,7 @@ type appIssue struct {
 // Severity ranks: a container that cannot start explains more than a pod that
 // merely has not finished starting.
 const (
+	sevBackground  = 5 // context only: any live problem explains more
 	sevProgressing = 10
 	sevNotReady    = 20
 	sevScheduling  = 30
@@ -66,6 +67,28 @@ func diagnosePods(env string, pods []corev1.Pod) []appIssue {
 
 		where := fmt.Sprintf("%s/%s", env, pod.Name)
 
+		// Pods on their way out exit with codes that look like crashes, so their
+		// containers say nothing about the app.
+		if pod.DeletionTimestamp != nil {
+			issues = append(issues, appIssue{
+				Reason:   "Terminating",
+				Message:  fmt.Sprintf("%s is shutting down", where),
+				Severity: sevBackground,
+			})
+			continue
+		}
+		// An evicted pod carries its reason on the pod, not on a container, and stays
+		// listed long after it has been replaced.
+		if pod.Status.Phase == corev1.PodFailed {
+			issues = append(issues, appIssue{
+				Reason:   nonEmpty(pod.Status.Reason, "PodFailed"),
+				Message:  fmt.Sprintf("%s was stopped by the cluster: %s", where, nonEmpty(firstLine(pod.Status.Message), "no explanation given")),
+				Severity: sevBackground,
+			})
+			continue
+		}
+		found := len(issues)
+
 		// Unschedulable pods never produce container statuses, so check conditions.
 		for _, cond := range pod.Status.Conditions {
 			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason != "" {
@@ -80,7 +103,8 @@ func diagnosePods(env string, pods []corev1.Pod) []appIssue {
 		statuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
 		statuses = append(statuses, pod.Status.ContainerStatuses...)
 
-		for _, cs := range statuses {
+		for i, cs := range statuses {
+			isInit := i < len(pod.Status.InitContainerStatuses)
 			target := fmt.Sprintf("%s container %q", where, cs.Name)
 
 			if w := cs.State.Waiting; w != nil && w.Reason != "" {
@@ -112,14 +136,48 @@ func diagnosePods(env string, pods []corev1.Pod) []appIssue {
 				continue
 			}
 
+			// Init containers are meant to finish; an app's own container is not.
+			if t := cs.State.Terminated; t != nil && !isInit {
+				issues = append(issues, appIssue{
+					Reason:   "ContainerExited",
+					Message:  fmt.Sprintf("%s finished and exited without an error; an app has to keep running", target),
+					Severity: sevCrash,
+				})
+				continue
+			}
+
+			if isInit && cs.State.Running != nil && !cs.Ready {
+				issues = append(issues, appIssue{
+					Reason:   "PodInitializing",
+					Message:  fmt.Sprintf("%s is still running; the app starts once it finishes", target),
+					Severity: sevProgressing,
+				})
+				continue
+			}
+
 			// Running but never passing its readiness probe is its own failure mode,
 			// and one that otherwise just looks like "Degraded" forever.
 			if cs.State.Running != nil && !cs.Ready {
-				issues = append(issues, appIssue{
-					Reason:   "ContainerNotReady",
-					Message:  fmt.Sprintf("%s is running but not passing its readiness check", target),
-					Severity: sevNotReady,
-				})
+				msg := fmt.Sprintf("%s is running but not passing its readiness check", target)
+				// Not ready because it has just come back from a crash is a different
+				// problem from a wrong health check path.
+				if t := cs.LastTerminationState.Terminated; t != nil {
+					msg = fmt.Sprintf("%s; restarted %d time(s), last stopped by: %s", msg, cs.RestartCount, describeTermination(t))
+				}
+				issues = append(issues, appIssue{Reason: "ContainerNotReady", Message: msg, Severity: sevNotReady})
+			}
+		}
+
+		// Every container is fine but the pod is not: the node has stopped reporting.
+		if len(issues) == found {
+			for _, cond := range pod.Status.Conditions {
+				if cond.Type == corev1.PodReady && cond.Status != corev1.ConditionTrue && len(pod.Status.ContainerStatuses) > 0 {
+					issues = append(issues, appIssue{
+						Reason:   "PodNotReady",
+						Message:  notReadyPodMessage(where, pod.Spec.NodeName, cond),
+						Severity: sevNotReady,
+					})
+				}
 			}
 		}
 	}
@@ -148,6 +206,40 @@ func diagnoseDeployment(env string, deploy *appsv1.Deployment) []appIssue {
 		}
 	}
 	return issues
+}
+
+func notReadyPodMessage(where, node string, cond corev1.PodCondition) string {
+	msg := fmt.Sprintf("%s is marked not ready although its containers are running", where)
+	if node != "" {
+		msg += fmt.Sprintf("; check that node %s is healthy", node)
+	}
+	if detail := firstLine(cond.Message); detail != "" {
+		msg += ": " + detail
+	}
+	return msg
+}
+
+// diagnoseShortfall explains missing replicas when nothing else does, so an app is
+// never Degraded without a reason. found is what the environment has reported so far.
+func diagnoseShortfall(env string, deploy *appsv1.Deployment, found []appIssue) []appIssue {
+	desired := int32(1)
+	if deploy.Spec.Replicas != nil {
+		desired = *deploy.Spec.Replicas
+	}
+	if deploy.Status.AvailableReplicas >= desired {
+		return nil
+	}
+	for _, i := range found {
+		if i.Severity > sevBackground {
+			return nil
+		}
+	}
+	return []appIssue{{
+		Reason: "ReplicasUnavailable",
+		Message: fmt.Sprintf("%s has %d of %d replicas available; the others have not started or have only just become ready",
+			env, deploy.Status.AvailableReplicas, desired),
+		Severity: sevProgressing,
+	}}
 }
 
 // classifyReconcileError turns an operator error into a reason token and message.
@@ -227,13 +319,13 @@ func describeTermination(t *corev1.ContainerStateTerminated) string {
 	if t.Reason != "" {
 		parts = append(parts, t.Reason)
 	}
-	// 137 is SIGKILL, which for a container almost always means it hit its memory
-	// limit; saying so saves the reader a lookup.
+	// 137 is SIGKILL. Kubernetes says OOMKilled when it saw the memory limit do it; without
+	// that, a failed health check on a container that ignores SIGTERM is as likely.
 	switch {
 	case t.Reason == "OOMKilled":
 		parts = append(parts, "container exceeded its memory limit")
 	case t.ExitCode == 137:
-		parts = append(parts, "killed (exit 137, usually the memory limit)")
+		parts = append(parts, "killed (exit 137, usually a failed health check or running out of memory)")
 	case t.ExitCode != 0:
 		parts = append(parts, fmt.Sprintf("exit code %d", t.ExitCode))
 	}

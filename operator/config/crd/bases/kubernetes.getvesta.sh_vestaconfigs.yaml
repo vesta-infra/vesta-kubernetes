@@ -144,6 +144,9 @@ spec:
               domainTemplate:
                 type: string
               externalSecrets:
+                description: |-
+                  ExternalSecretsConfig was reserved before secret stores existed and is not read. See
+                  VestaSecretStore.
                 properties:
                   enabled:
                     type: boolean

@@ -14,6 +14,7 @@ import LogDrainsPage from './pages/LogDrainsPage'
 import SettingsPage from './pages/SettingsPage'
 import TemplatesPage from './pages/TemplatesPage'
 import HealthPage from './pages/HealthPage'
+import ClusterPage from './pages/ClusterPage'
 
 export default function App() {
   return (
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="log-drains" element={<LogDrainsPage />} />
         <Route path="templates" element={<TemplatesPage />} />
         <Route path="health" element={<HealthPage />} />
+        <Route path="cluster" element={<ClusterPage />} />
         <Route path="settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

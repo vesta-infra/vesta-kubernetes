@@ -1,10 +1,16 @@
 package handlers
 
 import (
+	"net/http"
+	"sort"
+	"strings"
+
 	"github.com/gin-gonic/gin"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/middleware"
+	"kubernetes.getvesta.sh/api/internal/models"
 	"kubernetes.getvesta.sh/api/internal/rbac"
 )
 
@@ -89,4 +95,88 @@ func (h *Handler) defaultSecretScope(c *gin.Context) string {
 	spec, _, _ := unstructuredNestedMap(cfg.Object, "spec")
 	security, _, _ := unstructuredNestedMap(spec, "security")
 	return ResolveSecretScope("", getNestedString(security, "defaultSecretScope"))
+}
+
+// The /secrets routes name a secret and not its project, so no gate on the route can check
+// access. It is checked here, on the secret itself, with the same rules as the routes that
+// do name a project.
+
+func isRegistrySecret(o *unstructured.Unstructured) bool {
+	return o.GetNamespace() == vestaSystemNS && o.GetLabels()["kubernetes.getvesta.sh/type"] == "registry"
+}
+
+// secretAccess answers whether the caller may act on secrets, looking up each role once.
+type secretAccess struct {
+	h     *Handler
+	c     *gin.Context
+	roles map[string]string
+}
+
+func (h *Handler) newSecretAccess(c *gin.Context) *secretAccess {
+	return &secretAccess{h: h, c: c, roles: map[string]string{}}
+}
+
+// may reports whether the caller may act on a secret. For anything but a registry credential
+// even seeing it needs access to secrets, as it does on the routes of an app or project.
+func (a *secretAccess) may(o *unstructured.Unstructured, action rbac.Action) bool {
+	spec, _, _ := unstructuredNestedMap(o.Object, "spec")
+	if isRegistrySecret(o) {
+		return a.h.mayAccessSecret(a.c, spec, action)
+	}
+	if a.c.GetString("role") == rbac.RoleAdmin {
+		return true
+	}
+	project := o.GetLabels()["kubernetes.getvesta.sh/project"]
+	if project == "" {
+		project = getNestedString(spec, "project")
+	}
+	env, inProject := strings.CutPrefix(o.GetNamespace(), project+"-")
+	if project == "" || !inProject {
+		return false // nothing to check a role against
+	}
+	if o.GetLabels()["kubernetes.getvesta.sh/shared"] == "true" {
+		env = "" // a shared secret is the project's, whichever environment its copy is in
+	}
+	key := project + "/" + env
+	role, known := a.roles[key]
+	if !known {
+		role = middleware.EffectiveRoleFor(a.c, a.h.DB, project, env)
+		a.roles[key] = role
+	}
+	return rbac.Can(role, rbac.ActionSecrets)
+}
+
+// addressedSecret finds the secret a request means, or answers the request and returns false.
+//
+// Names repeat: an app has a secret of the same name in every environment. Taking the first
+// match could change dev when prod was meant, so an ambiguous name needs ?namespace=.
+//
+// A secret the caller may not touch is reported as missing, so its name is not confirmed.
+func (h *Handler) addressedSecret(c *gin.Context, name string) (*unstructured.Unstructured, bool) {
+	list, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaSecretGVR, c.Query("namespace"), "")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
+		return nil, false
+	}
+	access := h.newSecretAccess(c)
+	var found []*unstructured.Unstructured
+	var namespaces []string
+	for i := range list.Items {
+		o := &list.Items[i]
+		if o.GetName() == name && access.may(o, rbac.ActionSecrets) {
+			found = append(found, o)
+			namespaces = append(namespaces, o.GetNamespace())
+		}
+	}
+	switch len(found) {
+	case 0:
+		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "secret not found"})
+		return nil, false
+	case 1:
+		return found[0], true
+	}
+	sort.Strings(namespaces)
+	c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409,
+		Message: "there is a secret called " + name + " in " + strings.Join(namespaces, ", ") + ": say which with ?namespace="})
+	return nil, false
 }

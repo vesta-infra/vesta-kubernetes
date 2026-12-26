@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -21,7 +22,7 @@ import (
 
 // GetEnvironmentQuota returns the configured quota and what the operator observed.
 func (h *Handler) GetEnvironmentQuota(c *gin.Context) {
-	env, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, c.Param("env"))
+	env, err := h.environmentRecord(c.Request.Context(), c.Param("projectId"), c.Param("env"))
 	if err != nil {
 		c.JSON(http.StatusNotFound, models.ErrorResponse{Code: 404, Message: "environment not found"})
 		return
@@ -61,7 +62,7 @@ func (h *Handler) SetEnvironmentQuota(c *gin.Context) {
 	envName := c.Param("env")
 
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		env, err := h.K8s.GetResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, envName)
+		env, err := h.environmentRecord(c.Request.Context(), c.Param("projectId"), envName)
 		if err != nil {
 			return err
 		}
@@ -98,6 +99,12 @@ func (h *Handler) SetEnvironmentQuota(c *gin.Context) {
 		_, err = h.K8s.UpdateResource(c.Request.Context(), k8s.VestaEnvironmentGVR, vestaSystemNS, env)
 		return err
 	})
+	if errors.Is(err, errRecordNotOwned) {
+		// Writing it would set the other project's quota, which is what used to happen.
+		c.JSON(http.StatusConflict, models.ErrorResponse{Code: 409, Message: fmt.Sprintf(
+			"quotas are not available for %q: another project already has an environment with that name", envName)})
+		return
+	}
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: err.Error()})
 		return

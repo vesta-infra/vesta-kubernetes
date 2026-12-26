@@ -1,53 +1,77 @@
+{{- /*
+Settings an admin changed in the UI are kept: Vesta lists them in an annotation, and for
+those the value in the cluster is rendered instead of the one in .Values. Everything else
+comes from .Values as usual. Where nothing can be looked up (helm template, Argo CD) it all
+does.
+*/}}
+{{- $config := deepCopy .Values.config }}
+{{- $kept := "" }}
+{{- if .Capabilities.APIVersions.Has "kubernetes.getvesta.sh/v1alpha1/VestaConfig" }}
+{{- $live := lookup "kubernetes.getvesta.sh/v1alpha1" "VestaConfig" "" "vesta" | default dict }}
+{{- $kept = dig "metadata" "annotations" "kubernetes.getvesta.sh/set-in-ui" "" $live }}
+{{- $spec := dig "spec" dict $live }}
+{{- range $field := splitList "," $kept }}
+{{- if has $field (list "domain" "domainTemplate" "clusterIssuer" "ingressClassName" "podSizeList" "cost") }}
+{{- $_ := set $config $field (get $spec $field) }}
+{{- else if eq $field "globalImagePullSecrets" }}
+{{- $_ := set $config "registry" (merge (dict "globalImagePullSecrets" (dig "registry" "globalImagePullSecrets" list $spec)) (omit ($config.registry | default dict) "globalImagePullSecrets")) }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: kubernetes.getvesta.sh/v1alpha1
 kind: VestaConfig
 metadata:
   name: vesta
+  {{- with $kept }}
+  annotations:
+    kubernetes.getvesta.sh/set-in-ui: {{ . | quote }}
+  {{- end }}
 spec:
-  domain: {{ .Values.config.domain }}
-  {{- if .Values.config.domainTemplate }}
-  domainTemplate: {{ .Values.config.domainTemplate | quote }}
+  domain: {{ $config.domain }}
+  {{- if $config.domainTemplate }}
+  domainTemplate: {{ $config.domainTemplate | quote }}
   {{- end }}
-  {{- if .Values.config.clusterIssuer }}
-  clusterIssuer: {{ .Values.config.clusterIssuer }}
+  {{- if $config.clusterIssuer }}
+  clusterIssuer: {{ $config.clusterIssuer }}
   {{- end }}
-  {{- if .Values.config.ingressClassName }}
-  ingressClassName: {{ .Values.config.ingressClassName }}
+  {{- if $config.ingressClassName }}
+  ingressClassName: {{ $config.ingressClassName }}
   {{- end }}
 
-  {{- if or .Values.config.registry.build.url .Values.config.registry.globalImagePullSecrets }}
+  {{- if or $config.registry.build.url $config.registry.globalImagePullSecrets }}
   registry:
-    {{- if .Values.config.registry.build.url }}
+    {{- if $config.registry.build.url }}
     build:
-      url: {{ .Values.config.registry.build.url }}
-      {{- if .Values.config.registry.build.credentialsSecret }}
+      url: {{ $config.registry.build.url }}
+      {{- if $config.registry.build.credentialsSecret }}
       credentials:
-        secretRef: {{ .Values.config.registry.build.credentialsSecret }}
+        secretRef: {{ $config.registry.build.credentialsSecret }}
       {{- end }}
     {{- end }}
-    {{- if .Values.config.registry.globalImagePullSecrets }}
+    {{- if $config.registry.globalImagePullSecrets }}
     globalImagePullSecrets:
-      {{- toYaml .Values.config.registry.globalImagePullSecrets | nindent 6 }}
+      {{- toYaml $config.registry.globalImagePullSecrets | nindent 6 }}
     {{- end }}
   {{- end }}
 
-  {{- if .Values.config.podSizeList }}
+  {{- if $config.podSizeList }}
   podSizeList:
-    {{- toYaml .Values.config.podSizeList | nindent 4 }}
+    {{- toYaml $config.podSizeList | nindent 4 }}
   {{- end }}
 
-  {{- if .Values.config.autoscaleDefaults }}
+  {{- if $config.autoscaleDefaults }}
   autoscaleDefaults:
-    {{- toYaml .Values.config.autoscaleDefaults | nindent 4 }}
+    {{- toYaml $config.autoscaleDefaults | nindent 4 }}
   {{- end }}
 
   {{- /* Rendered only when set, so a rate card saved from Settings -> Cost is not wiped by
        a helm upgrade that leaves this empty. */}}
-  {{- if .Values.config.cost }}
+  {{- if $config.cost }}
   cost:
-    {{- toYaml .Values.config.cost | nindent 4 }}
+    {{- toYaml $config.cost | nindent 4 }}
   {{- end }}
 
-  {{- if .Values.config.auth }}
+  {{- if $config.auth }}
   auth:
-    {{- toYaml .Values.config.auth | nindent 4 }}
+    {{- toYaml $config.auth | nindent 4 }}
   {{- end }}

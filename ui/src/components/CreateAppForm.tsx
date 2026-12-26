@@ -156,6 +156,8 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
   const { data: templates } = useQuery({
     queryKey: ['templates'],
     queryFn: () => api.listTemplates(),
+    // The registry has its own setup on the Templates page; it needs a hostname.
+    select: (d) => ({ ...d, items: d.items.filter((t: any) => t.id !== 'registry') }),
     enabled: sourceMode === 'template',
   })
 
@@ -680,6 +682,12 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
       {/* Scheduled jobs are set up on the app's Cronjobs tab. Defining a schedule for an app
           that has never run once is unusual, and it made this form longer for everybody. */}
 
+      {sourceMode !== 'template' && (
+        <p className="text-xs text-text-tertiary">
+          The app is created stopped. Set up its secrets, volumes and addons, then start it from its page.
+        </p>
+      )}
+
       <div className="flex gap-3 pt-1">
         <button
           type="submit"
@@ -690,8 +698,8 @@ export function CreateAppForm({ projectId, environments, onClose }: { projectId:
         </button>
         <button type="button" onClick={onClose} className="btn-ghost">Cancel</button>
       </div>
-      {mutation.isError && (
-        <p className="text-status-failed text-xs">{submitError?.message}</p>
+      {submitError && (
+        <p className="text-status-failed text-xs">{submitError.message}</p>
       )}
     </form>
   )

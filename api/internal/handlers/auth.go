@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -20,13 +19,6 @@ import (
 	"kubernetes.getvesta.sh/api/internal/middleware"
 	"kubernetes.getvesta.sh/api/internal/models"
 )
-
-// publicBaseURL returns the externally reachable base URL of this Vesta instance, with
-// any trailing slash removed. Links in outbound email must be built from this rather
-// than from request headers, which the caller controls.
-func publicBaseURL() string {
-	return strings.TrimRight(strings.TrimSpace(os.Getenv("VESTA_PUBLIC_URL")), "/")
-}
 
 // validAPITokenScopes is the complete set an API token may carry.
 var validAPITokenScopes = []string{"read", "write", "deploy", "admin"}
@@ -334,7 +326,7 @@ func (h *Handler) Register(c *gin.Context) {
 	go func() {
 		if err := h.Notifier.SendInviteEmail(user.Email, user.Username, user.Role, loginURL); err != nil {
 			// Log but don't fail — the user was already created
-			_ = err
+			log.Printf("[auth] could not send an invite email: %v", err)
 		}
 	}()
 }
@@ -647,17 +639,17 @@ func slugify(s string) string {
 	return string(result)
 }
 
-// ForgotPasswordStatus returns whether forgot password is available (email channel configured).
+// ForgotPasswordStatus returns whether forgot password is available (email configured).
 func (h *Handler) ForgotPasswordStatus(c *gin.Context) {
-	has, err := h.DB.HasEmailChannel()
+	source, _, err := h.systemEmailSource(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "database error"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"available": has})
+	c.JSON(http.StatusOK, gin.H{"available": source != "none"})
 }
 
-// ForgotPassword generates a reset token and emails it. Only works if an email channel is configured.
+// ForgotPassword generates a reset token and emails it. Only works if email is configured.
 func (h *Handler) ForgotPassword(c *gin.Context) {
 	var req struct {
 		Email string `json:"email" binding:"required"`
@@ -687,8 +679,8 @@ func (h *Handler) ForgotPassword(c *gin.Context) {
 
 	go func() {
 		if err := h.Notifier.SendPasswordResetEmail(user.Email, rawToken); err != nil {
-			// Log but don't expose to user
-			_ = err
+			// The caller is told nothing, so an administrator needs it here.
+			log.Printf("[auth] could not send a password reset email: %v", err)
 		}
 	}()
 

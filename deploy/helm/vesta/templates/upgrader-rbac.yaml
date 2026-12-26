@@ -92,6 +92,11 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["issuers", "certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Installing cert-manager from Settings: its chart brings two webhook configurations, on
+  # top of kinds already granted here.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # Re-applying the chart re-applies the platform's own RBAC. delete is required because
   # the CRD hook's ClusterRole is recreated on every upgrade under before-hook-creation.
   - apiGroups: ["rbac.authorization.k8s.io"]

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import type { SSLProvider, SSLProviderInput } from '../lib/api'
@@ -149,20 +149,68 @@ export default function SSLProvidersSection() {
 }
 
 function CertManagerMissing() {
+  const queryClient = useQueryClient()
+  const [confirming, setConfirming] = useState(false)
+  // Helm finishing and the status saying so are a few seconds apart.
+  const [started, setStarted] = useState(false)
+  const { data: status } = useQuery({
+    queryKey: ['ssl-providers', 'status'],
+    queryFn: api.getCertManagerStatus,
+    retry: false,
+    refetchInterval: q => {
+      const s = q.state.data
+      return s && !s.installed && (s.installing || (started && !s.lastError)) ? 5000 : false
+    },
+  })
+  const { data: mfa } = useQuery({ queryKey: ['mfaStatus'], queryFn: () => api.mfaStatus(), enabled: confirming })
+  const install = useMutation({
+    mutationFn: (grantId: string) => api.installCertManager(grantId),
+    onSettled: () => { setConfirming(false); queryClient.invalidateQueries({ queryKey: ['ssl-providers', 'status'] }) },
+    onSuccess: () => setStarted(true),
+  })
+
+  const installed = status?.installed
+  useEffect(() => {
+    if (installed) queryClient.invalidateQueries({ queryKey: ['ssl-providers'] })
+  }, [installed, queryClient])
+
+  if (status?.installing || (started && !installed && !status?.lastError)) {
+    return (
+      <div role="status" className="space-y-1">
+        <p className="text-xs text-text-primary">Installing cert-manager…</p>
+        <p className="text-[11px] text-text-tertiary">This usually takes a minute or two. You can add a provider as soon as it is running.</p>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-3">
       <p className="text-xs text-text-secondary">
-        cert-manager is not installed in this cluster. Vesta issues certificates through it, so TLS
-        cannot be provisioned until it is present.
+        Vesta gets certificates through cert-manager, which is not running in this cluster. Until it is, nothing can be served over HTTPS.
       </p>
-      <pre className="text-[11px] font-mono bg-surface-1 border border-border rounded p-3 overflow-x-auto">
-{`helm repo add jetstack https://charts.jetstack.io
-helm install cert-manager jetstack/cert-manager \\
-  --namespace cert-manager --create-namespace --set crds.enabled=true`}
-      </pre>
-      <p className="text-[11px] text-text-tertiary">
-        Once it is running, reload this page to add a provider.
-      </p>
+      {status?.lastError && <p className="text-[11px] text-status-failed">The last attempt failed: {status.lastError}</p>}
+      {status?.canInstall === false ? (
+        <>
+          <p className="text-[11px] text-text-tertiary">Self-update is turned off, so Vesta can't install it. Run this, then reload the page:</p>
+          <pre className="text-[11px] font-mono bg-surface-1 border border-border rounded p-3 overflow-x-auto">
+{`helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \\
+  --version ${status.version} --namespace ${status.namespace} --create-namespace \\
+  --set crds.enabled=true`}
+          </pre>
+        </>
+      ) : confirming ? (
+        <ReauthPrompt
+          action={`Installing cert-manager ${status?.version ?? ''} in the ${status?.namespace ?? 'cert-manager'} namespace. Running apps are not touched.`}
+          hasPasskey={(mfa?.methods ?? []).includes('webauthn')}
+          onConfirmed={(grantId) => install.mutate(grantId)}
+          onCancel={() => setConfirming(false)}
+        />
+      ) : (
+        <button type="button" onClick={() => setConfirming(true)} disabled={!status || install.isPending} className="btn-primary text-xs">
+          {status?.lastError ? 'Try again' : 'Install cert-manager'}
+        </button>
+      )}
+      {install.isError && <p className="text-[11px] text-status-failed">{(install.error as Error).message}</p>}
     </div>
   )
 }
@@ -547,7 +595,7 @@ function CPanelWebhookMissing({ status, waiting, onStarted }: {
       <div className="rounded-lg border border-border bg-surface-1 p-3 space-y-1" role="status">
         <p className="text-xs text-text-primary">Installing the cPanel DNS webhook…</p>
         <p className="text-[11px] text-text-tertiary">
-          This usually takes a minute or two. The form unlocks when it’s running; progress is also under Settings → Updates.
+          This usually takes a minute or two. The form unlocks when it’s running; progress is also under Settings → System.
         </p>
       </div>
     )

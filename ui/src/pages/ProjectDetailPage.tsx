@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import AddonsSection from '../components/AddonsSection'
+import ConfigSourcesSection from '../components/ConfigSourcesSection'
 import { CreateAppForm } from '../components/CreateAppForm'
 import CostSection from '../components/CostSection'
 import QuotaSection from '../components/QuotaSection'
@@ -236,6 +237,7 @@ export default function ProjectDetailPage() {
         </div>
       </div>
 
+      <ConfigSourcesSection projectId={projectId!} />
       <NotificationsSection projectId={projectId!} />
       <AlertRulesSection projectId={projectId!} />
       <AddonsSection projectId={projectId!} environments={(environments?.items || []).map((e: any) => e.name)} />
@@ -842,6 +844,17 @@ const EVENT_TYPES = [
   { value: 'app.scaled', label: 'App Scaled' },
   { value: 'app.created', label: 'App Created' },
   { value: 'app.deleted', label: 'App Deleted' },
+  { value: 'build.started', label: 'Build Started' },
+  { value: 'build.succeeded', label: 'Build Succeeded' },
+  { value: 'build.failed', label: 'Build Failed' },
+  { value: 'alert.fired', label: 'Alert Fired' },
+  { value: 'alert.resolved', label: 'Alert Resolved' },
+  { value: 'app.unhealthy', label: 'App Unhealthy' },
+  { value: 'app.recovered', label: 'App Recovered' },
+  { value: 'certificate.expiring', label: 'Certificate Expiring' },
+  { value: 'certificate.failed', label: 'Certificate Failed' },
+  { value: 'certificate.recovered', label: 'Certificate Recovered' },
+  { value: 'config.sync_failed', label: 'Git Config Sync Failed' },
 ]
 
 function NotificationsSection({ projectId }: { projectId: string }) {
@@ -1028,7 +1041,11 @@ function AddNotificationForm({ projectId, onClose }: { projectId: string; onClos
   const [name, setName] = useState('')
   const [type, setType] = useState('slack')
   const [config, setConfig] = useState<Record<string, string>>({})
-  const [events, setEvents] = useState<string[]>(['deploy.started', 'deploy.failed'])
+  const [events, setEvents] = useState<string[]>([
+    'deploy.started', 'deploy.failed', 'alert.fired', 'alert.resolved',
+    'app.unhealthy', 'app.recovered', 'certificate.expiring', 'certificate.failed', 'certificate.recovered',
+    'config.sync_failed',
+  ])
 
   const typeDef = NOTIFICATION_TYPES.find(t => t.value === type)!
 
@@ -1149,6 +1166,7 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
   const { data: rules } = useQuery({
     queryKey: ['alertRules', projectId],
     queryFn: () => api.listAlertRules(projectId),
+    refetchInterval: 30_000,
   })
 
   const { data: apps } = useQuery({
@@ -1185,6 +1203,14 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
     mutationFn: (ruleId: string) => api.deleteAlertRule(projectId, ruleId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['alertRules', projectId] }),
   })
+
+  const { data: channels } = useQuery({
+    queryKey: ['notifications', projectId],
+    queryFn: () => api.listNotificationChannels(projectId),
+  })
+  // Without a subscribed channel an alert fires where nobody sees it.
+  const unheard = !!rules?.items?.length && !!channels && !(channels.items || []).some((ch: any) =>
+    ch.enabled && (!ch.events?.length || ch.events.includes('alert.fired')))
 
   const metricLabel = (m: string) => ALERT_METRICS.find(a => a.value === m)?.label || m
 
@@ -1250,6 +1276,12 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
         </form>
       )}
 
+      {unheard && (
+        <p className="text-xs text-status-failed mb-3">
+          No notification channel receives alerts. Add one above, or turn on Alert Fired under a channel's Events.
+        </p>
+      )}
+
       {(!rules?.items || rules.items.length === 0) && !showAdd ? (
         <p className="text-xs text-text-tertiary">No alert rules configured</p>
       ) : (
@@ -1268,10 +1300,16 @@ function AlertRulesSection({ projectId }: { projectId: string }) {
                       <span className="text-[10px] font-mono text-text-tertiary bg-surface-3 px-1.5 py-0.5 rounded">{rule.appId}</span>
                     )}
                     <span className="text-[10px] text-text-tertiary">for {rule.durationSeconds}s</span>
+                    {rule.firing?.length > 0 && (
+                      <span className="text-[10px] font-medium text-status-failed">Firing: {rule.firing.join(', ')}</span>
+                    )}
                     {rule.lastTriggeredAt && (
-                      <span className="text-[10px] text-status-failed">Last fired: {new Date(rule.lastTriggeredAt).toLocaleString()}</span>
+                      <span className="text-[10px] text-text-tertiary">Last fired: {new Date(rule.lastTriggeredAt).toLocaleString()}</span>
                     )}
                   </div>
+                  {rule.problem && (
+                    <p className="text-[11px] text-status-failed mt-1">Cannot be checked: {rule.problem}</p>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">

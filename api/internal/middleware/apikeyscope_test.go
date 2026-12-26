@@ -37,6 +37,7 @@ func scopeRouter(authType string, scopes []string) *gin.Engine {
 		{"GET", "/users/me"},
 		{"POST", "/auth/mfa/totp/enroll"},
 		{"PUT", "/settings/rbac"},
+		{"GET", "/cluster/objects"},
 	} {
 		auth.Handle(rt.method, rt.path, ok)
 	}
@@ -64,6 +65,8 @@ func TestRequireAPIKeyScope(t *testing.T) {
 		// Credential management is closed to keys, admin included.
 		{"admin key cannot change password", []string{"admin"}, "PUT", "/api/v1/users/me/password", 403},
 		{"admin key cannot enroll 2FA", []string{"admin"}, "POST", "/api/v1/auth/mfa/totp/enroll", 403},
+
+		{"admin key cannot use cluster access", []string{"admin"}, "GET", "/api/v1/cluster/objects", 403},
 
 		// What keys are meant to do still works.
 		{"read key reads", []string{"read"}, "GET", "/api/v1/apps/web", 200},

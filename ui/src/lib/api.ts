@@ -114,8 +114,71 @@ export type UIDomainStatus = {
   certReady: boolean
   certMessage: string
   namespace: string
-  /** The --set flags that make a change survive the next `helm upgrade`. */
-  helmValues: string[]
+  ingressClasses: IngressClass[]
+  /** What the hostname has to point at; empty when the cluster does not say. */
+  addresses: string[]
+}
+
+/** A middleware that could go in front of the dashboard. */
+export type DashboardMiddleware = {
+  name: string
+  type: MiddlewareType
+  displayName: string
+  /** Why it cannot be used here; empty when it can. */
+  refusal: string
+  warnings: string[]
+  /** Why adding it may shut out whoever is asking; empty when it lets them in. */
+  lockout: string
+}
+
+export type DashboardMiddlewares = {
+  configured: boolean
+  middlewares: string[]
+  /** Saved, but not applied by the operator yet. */
+  pending: boolean
+  available: DashboardMiddleware[]
+}
+
+export type IngressClass = { name: string; default: boolean }
+
+export type PodSize = { name: string; cpu: string; memory: string; cpuLimit: string; memoryLimit: string }
+
+export type PlatformSettings = {
+  domain: string
+  domainTemplate: string
+  ingressClassName: string
+  httpsRedirect: 'middleware' | 'none'
+  registryCredentials: string[]
+  prometheusUrl: string
+  ingressClasses: IngressClass[]
+  /** "app (environment)" pairs whose hostname comes, or would come, from the pattern. */
+  generatedHostnames: string[]
+}
+
+export type DatabaseConnection = { host: string; port: string; database: string; user: string; sslMode: string }
+
+export type DatabaseSettings = {
+  connection: DatabaseConnection
+  source: 'bundled' | 'chart' | 'ui'
+  version: string
+  /** The current or last move to another database. */
+  move: { state: 'copying' | 'restarting' | 'done' | 'failed'; host: string; message?: string } | null
+  moving: boolean
+  /** False when the installed chart is too old to be pointed elsewhere. */
+  canChange: boolean
+}
+
+export type DatabaseCheck = {
+  connection: DatabaseConnection
+  found: { state: 'same' | 'empty' | 'vesta'; version: string; users: number; admin: boolean }
+}
+
+export type NetworkSettings = {
+  publicUrl: string
+  trustedProxies: string[]
+  allowedOrigins: string[]
+  /** How this request reached the API. */
+  request: { address: string; connection: string; forwardedFor: string }
 }
 
 export type ComponentVersion = {
@@ -225,6 +288,24 @@ export type SSLProviderInput = {
 }
 
 /** A sealed project bundle. Everything but `recipient` is opaque without the target's key. */
+export interface VestaBackup {
+  vestaBackup: number
+  createdAt: string
+  salt: string
+  nonce: string
+  ciphertext: string
+}
+
+export interface RestoreResult {
+  preview: boolean
+  createdAt: string
+  vestaVersion?: string
+  items: { name: string; created: number; existing: number }[]
+  failed: { object: string; error: string }[]
+  warnings: string[]
+  stoppedApps: number
+}
+
 export type VestaBundle = {
   vestaBundle: number
   exportedAt: string
@@ -247,10 +328,11 @@ function getHeaders(): HeadersInit {
  * The grant is spent server-side on success, so it is never reused: each destructive
  * action needs its own confirmation.
  */
-async function request<T>(path: string, options?: RequestInit & { reauthGrant?: string }): Promise<T> {
-  const { reauthGrant, ...init } = options || {}
+async function request<T>(path: string, options?: RequestInit & { reauthGrant?: string; clusterUnlock?: string }): Promise<T> {
+  const { reauthGrant, clusterUnlock, ...init } = options || {}
   const headers: Record<string, string> = { ...(getHeaders() as Record<string, string>) }
   if (reauthGrant) headers['X-Vesta-Reauth'] = reauthGrant
+  if (clusterUnlock) headers['X-Vesta-Cluster-Unlock'] = clusterUnlock
 
   const res = await fetch(`${BASE}${path}`, {
     headers,
@@ -262,7 +344,9 @@ async function request<T>(path: string, options?: RequestInit & { reauthGrant?: 
     // caller is mid-challenge holding a token that is still perfectly valid. Redirecting
     // would throw away the challenge and send the user back to the password screen for a
     // single mistyped digit, so those screens render their own errors instead.
-    if (res.status === 401 && !path.startsWith('/auth/mfa/')) {
+    // A wrong password at sign-in, or when confirming a sensitive action, is the same.
+    const checksCredentials = path === '/auth/login' || path.startsWith('/auth/mfa/') || path.startsWith('/auth/reauth/')
+    if (res.status === 401 && !checksCredentials) {
       localStorage.removeItem('vesta-token')
       localStorage.removeItem('vesta-user')
       window.location.href = '/login'
@@ -272,6 +356,122 @@ async function request<T>(path: string, options?: RequestInit & { reauthGrant?: 
   }
   if (res.status === 204) return undefined as T
   return res.json()
+}
+
+export interface ConfigSourceApp {
+  name: string
+  file?: string
+  /** What a sync would do; empty when the app matches git. */
+  action: '' | 'create' | 'update' | 'delete' | 'release'
+  changes: { path: string; from: unknown; to: unknown }[]
+  /** Git changed since the last sync. Otherwise a difference was made in Vesta. */
+  pending: boolean
+  setsImageTag: boolean
+}
+
+export interface SecretStoreInput {
+  name: string
+  address: string
+  namespace: string
+  mount: string
+  kvVersion: number
+  caBundle: string
+  authMethod: 'token' | 'approle' | 'kubernetes'
+  authMount: string
+  role: string
+  credential: string
+  allProjects: boolean
+  projects: string[]
+  pathPrefix: string
+  refreshSeconds: number
+}
+
+export interface SecretStore extends Omit<SecretStoreInput, 'credential'> {
+  hasCredential: boolean
+  checking: boolean
+  ready: boolean
+  message: string
+  checkedAt: string
+  tokenExpiresAt: string
+  usedBy: string[]
+}
+
+/** Where in a secret store a shared secret takes its values from. */
+export interface ExternalSource {
+  store: string
+  path: string
+  keys?: { remoteKey: string; localKey?: string }[]
+}
+
+export interface SharedSecretSync {
+  environment: string
+  synced: boolean
+  pending: boolean
+  message: string
+  lastSyncedAt: string
+}
+
+export interface ConfigSource {
+  id: string
+  projectId: string
+  repository: string
+  branch: string
+  path: string
+  autoSync: boolean
+  prune: boolean
+  commit: string
+  error: string
+  checkedAt: string | null
+  syncedAt: string | null
+  status: 'synced' | 'outOfSync' | 'error'
+  apps: ConfigSourceApp[]
+}
+
+export interface ClusterResourceType {
+  group: string
+  version: string
+  resource: string
+  kind: string
+  namespaced: boolean
+  verbs: string[]
+}
+
+export interface ClusterTable {
+  columns: { name: string; wide: boolean }[]
+  rows: { name: string; namespace?: string; cells: unknown[] }[]
+  /** Set when there are more rows to fetch. */
+  continue?: string
+}
+
+export interface ClusterObject {
+  yaml: string
+  uid: string
+  /** Secret values were left out. */
+  hidden: boolean
+  /** Pods only. */
+  containers?: string[]
+}
+
+export type ClusterTarget = Pick<ClusterResourceType, 'group' | 'version' | 'resource'> & { namespace?: string; name?: string }
+
+const clusterQuery = (t: ClusterTarget, extra: Record<string, string | undefined> = {}) => {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries({
+    group: t.group, version: t.version, resource: t.resource, namespace: t.namespace, name: t.name, ...extra,
+  })) if (v) q.set(k, v)
+  return q.toString()
+}
+
+export interface AppCertificate {
+  environment: string
+  hosts: string[]
+  state: 'issued' | 'expiring' | 'pending' | 'failed' | 'expired' | 'unmanaged'
+  /** Why it is in this state. Absent when all is well. */
+  message?: string
+  issuer?: string
+  issuedAt?: string
+  expiresAt?: string
+  renewsAt?: string
 }
 
 export interface GitConnection {
@@ -464,6 +664,12 @@ export interface SecurityPosture {
   }>
 }
 
+export interface InstanceEmail {
+  /** Where password resets and invites are sent from now. */
+  source: 'instance' | 'project' | 'none'
+  settings: { host: string; port: string; username: string; from: string; hasPassword: boolean } | null
+}
+
 export const api = {
   // Setup
   setupStatus: () =>
@@ -600,6 +806,24 @@ export const api = {
 
   // Requires a re-auth grant: pointing Vesta's own deployments at another version is
   // close to cluster-admin.
+  getClusterAccess: () =>
+    request<{ enabled: boolean; terminal: boolean; namespace: string; release: string }>('/cluster/access'),
+  unlockCluster: (reauthGrant: string) =>
+    request<{ unlockId: string; expiresAt: string }>('/cluster/unlock', { method: 'POST', reauthGrant }),
+  listClusterResources: () => request<{ resources: ClusterResourceType[] }>('/cluster/resources'),
+  listClusterObjects: (t: ClusterTarget, opts: { continue?: string; fieldSelector?: string } = {}) =>
+    request<ClusterTable>(`/cluster/objects?${clusterQuery(t, opts)}`),
+  getClusterObject: (t: ClusterTarget, clusterUnlock?: string) =>
+    request<ClusterObject>(`/cluster/object?${clusterQuery(t, { reveal: clusterUnlock && 'true' })}`, { clusterUnlock }),
+  updateClusterObject: (t: ClusterTarget, yaml: string, clusterUnlock: string) =>
+    request<ClusterObject>(`/cluster/object?${clusterQuery(t)}`, { method: 'PUT', body: JSON.stringify({ yaml }), clusterUnlock }),
+  deleteClusterObject: (t: ClusterTarget, uid: string, clusterUnlock: string) =>
+    request<void>(`/cluster/object?${clusterQuery(t, { uid })}`, { method: 'DELETE', clusterUnlock }),
+  getClusterPodLogs: (namespace: string, name: string, container: string, previous: boolean) =>
+    request<{ logs: string }>(`/cluster/logs?${new URLSearchParams({ namespace, name, container, previous: String(previous) })}`),
+  createClusterTerminal: (clusterUnlock: string) =>
+    request<{ pod: string }>('/cluster/terminal', { method: 'POST', clusterUnlock }),
+
   triggerUpdate: (version: string, reauthGrant: string) =>
     request<{ status: string; version: string; job: string; note: string }>('/system/update', {
       method: 'POST', body: JSON.stringify({ version }), reauthGrant,
@@ -681,9 +905,31 @@ export const api = {
       method: 'PUT', body: JSON.stringify({ requireAdmin }),
     }),
 
+  // Mail Vesta sends itself: password resets and invites
+  getInstanceEmail: () => request<InstanceEmail>('/settings/notifications/email'),
+
+  setInstanceEmail: (body: { host: string; port: string; username: string; from: string; password?: string }) =>
+    request<InstanceEmail>('/settings/notifications/email', { method: 'PUT', body: JSON.stringify(body) }),
+
+  deleteInstanceEmail: () => request<void>('/settings/notifications/email', { method: 'DELETE' }),
+
+  testInstanceEmail: (to: string) =>
+    request<{ status: string }>('/settings/notifications/email/test', { method: 'POST', body: JSON.stringify({ to }) }),
+
   // Project transfer between Vesta instances
   getInstanceIdentity: () =>
     request<{ publicKey: string; fingerprint: string }>('/instance/identity'),
+
+  getBackupStatus: () => request<{ waitingApps: string[] }>('/settings/backup'),
+
+  createBackup: (passphrase: string) =>
+    request<VestaBackup>('/settings/backup', { method: 'POST', body: JSON.stringify({ passphrase }) }),
+
+  restoreBackup: (data: { backup: VestaBackup; passphrase: string; startApps: boolean; preview: boolean }) =>
+    request<RestoreResult>('/settings/backup/restore', { method: 'POST', body: JSON.stringify(data) }),
+
+  startRestoredApps: () =>
+    request<{ started: string[]; failed: { object: string; error: string }[] }>('/settings/backup/start-apps', { method: 'POST' }),
 
   exportProject: (id: string, recipientPublicKey: string) =>
     request<VestaBundle>(`/projects/${id}/export`, {
@@ -701,6 +947,27 @@ export const api = {
     request<void>(`/projects/${id}`, { method: 'DELETE' }),
 
   // Project Members
+  listConfigSources: (projectId: string) =>
+    request<{ items: ConfigSource[]; total: number }>(`/projects/${projectId}/config-sources`),
+  createConfigSource: (projectId: string, data: {
+    repository: string; provider: string; host: string; connectionId: string
+    branch: string; path: string; autoSync: boolean; prune: boolean
+  }) => request<ConfigSource>(`/projects/${projectId}/config-sources`, { method: 'POST', body: JSON.stringify(data) }),
+  updateConfigSource: (projectId: string, id: string, data: { autoSync?: boolean; prune?: boolean }) =>
+    request<ConfigSource>(`/projects/${projectId}/config-sources/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteConfigSource: (projectId: string, id: string) =>
+    request<void>(`/projects/${projectId}/config-sources/${id}`, { method: 'DELETE' }),
+  checkConfigSource: (projectId: string, id: string) =>
+    request<ConfigSource>(`/projects/${projectId}/config-sources/${id}/check`, { method: 'POST' }),
+  /** Refused when git is no longer at the commit whose differences were shown. */
+  syncConfigSource: (projectId: string, id: string, commit: string) =>
+    request<ConfigSource>(`/projects/${projectId}/config-sources/${id}/sync`, { method: 'POST', body: JSON.stringify({ commit }) }),
+  exportConfig: async (projectId: string): Promise<Blob> => {
+    const res = await fetch(`${BASE}/projects/${projectId}/config-export`, { headers: getHeaders() })
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.message || res.statusText)
+    return res.blob()
+  },
+
   listAddons: (projectId: string) =>
     request<{ items: Addon[]; total: number }>(`/projects/${projectId}/addons`),
 
@@ -809,10 +1076,10 @@ export const api = {
       body: JSON.stringify({ environment }),
     }),
 
-  scale: (appId: string, replicas: number) =>
+  scale: (appId: string, environment: string, replicas: number) =>
     request<any>(`/apps/${appId}/scale`, {
       method: 'POST',
-      body: JSON.stringify({ replicas }),
+      body: JSON.stringify({ environment, replicas }),
     }),
 
   // Environment Variables (per app+environment, non-secret)
@@ -856,11 +1123,12 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  deleteSecret: (secretId: string) =>
-    request<void>(`/secrets/${secretId}`, { method: 'DELETE' }),
+  // The namespace tells apart secrets of one name in several environments.
+  deleteSecret: (secretId: string, namespace: string) =>
+    request<void>(`/secrets/${secretId}?namespace=${encodeURIComponent(namespace)}`, { method: 'DELETE' }),
 
-  revealSecretValues: (secretId: string) =>
-    request<{ id: string; name: string; values: Record<string, string> }>(`/secrets/${secretId}/reveal`),
+  revealSecretValues: (secretId: string, namespace: string) =>
+    request<{ id: string; name: string; values: Record<string, string> }>(`/secrets/${secretId}/reveal?namespace=${encodeURIComponent(namespace)}`),
 
   // Registry Secrets (image pull secrets)
   createRegistrySecret: (data: {
@@ -896,7 +1164,20 @@ export const api = {
       `/secrets/registry/${encodeURIComponent(name)}/test`, { method: 'POST' }),
 
   // Shared Secrets (project-scoped)
-  createSharedSecret: (projectId: string, data: { name: string; data: Record<string, string>; environments?: string[] }) =>
+  // Secret stores
+  listSecretStores: () => request<{ items: SecretStore[]; total: number }>('/settings/secret-stores'),
+  createSecretStore: (store: SecretStoreInput) =>
+    request<SecretStore>('/settings/secret-stores', { method: 'POST', body: JSON.stringify(store) }),
+  updateSecretStore: (name: string, store: SecretStoreInput) =>
+    request<SecretStore>(`/settings/secret-stores/${name}`, { method: 'PUT', body: JSON.stringify(store) }),
+  deleteSecretStore: (name: string) => request<void>(`/settings/secret-stores/${name}`, { method: 'DELETE' }),
+  checkSecretStore: (name: string) => request<void>(`/settings/secret-stores/${name}/check`, { method: 'POST' }),
+  listProjectSecretStores: (projectId: string) =>
+    request<{ items: { name: string; ready: boolean; pathPrefix: string }[]; total: number }>(`/projects/${projectId}/secret-stores`),
+  syncSharedSecret: (projectId: string, name: string) =>
+    request<void>(`/projects/${projectId}/shared-secrets/${name}/sync`, { method: 'POST' }),
+
+  createSharedSecret: (projectId: string, data: { name: string; data?: Record<string, string>; external?: ExternalSource; environments?: string[] }) =>
     request<any>(`/projects/${projectId}/shared-secrets`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -905,14 +1186,14 @@ export const api = {
   listSharedSecrets: (projectId: string) =>
     request<{ items: any[]; total: number }>(`/projects/${projectId}/shared-secrets`),
 
-  updateSharedSecret: (projectId: string, name: string, data: { data?: Record<string, string>; deleteKeys?: string[] }) =>
+  updateSharedSecret: (projectId: string, name: string, data: { data?: Record<string, string>; deleteKeys?: string[]; external?: ExternalSource }) =>
     request<any>(`/projects/${projectId}/shared-secrets/${name}`, {
       method: 'PUT',
       body: JSON.stringify(data),
     }),
 
-  revealSharedSecret: (projectId: string, name: string) =>
-    request<{ id: string; name: string; values: Record<string, string> }>(`/projects/${projectId}/shared-secrets/${name}/reveal`),
+  revealSharedSecret: (projectId: string, name: string, environment?: string) =>
+    request<{ id: string; name: string; values: Record<string, string> }>(`/projects/${projectId}/shared-secrets/${name}/reveal${environment ? `?environment=${encodeURIComponent(environment)}` : ''}`),
 
   deleteSharedSecret: (projectId: string, name: string) =>
     request<void>(`/projects/${projectId}/shared-secrets/${name}`, { method: 'DELETE' }),
@@ -959,6 +1240,25 @@ export const api = {
     request<CostReport>(`/apps/${appId}/costs?window=${encodeURIComponent(window)}&groupBy=${encodeURIComponent(groupBy)}`),
 
   // Security posture
+  getPlatformSettings: () => request<PlatformSettings>('/settings/platform'),
+
+  // Only the fields given are changed.
+  setPlatformSettings: (body: Partial<Omit<PlatformSettings, 'ingressClasses' | 'generatedHostnames'>> & { podSizes?: PodSize[] }) =>
+    request<{ status: string }>('/settings/platform', { method: 'PUT', body: JSON.stringify(body) }),
+
+  getDatabase: () => request<DatabaseSettings>('/settings/database'),
+
+  checkDatabase: (url: string) =>
+    request<DatabaseCheck>('/settings/database/check', { method: 'POST', body: JSON.stringify({ url }) }),
+
+  moveDatabase: (body: { url: string; useExisting: boolean }, reauthGrant: string) =>
+    request<{ move: DatabaseSettings['move'] }>('/settings/database', { method: 'POST', body: JSON.stringify(body), reauthGrant }),
+
+  getNetworkSettings: () => request<NetworkSettings>('/settings/network'),
+
+  setNetworkSettings: (body: Partial<Omit<NetworkSettings, 'request'>>) =>
+    request<{ status: string }>('/settings/network', { method: 'PUT', body: JSON.stringify(body) }),
+
   getCostSettings: () => request<CostSettings>('/settings/cost'),
 
   setCostSettings: (body: CostSettingsInput) =>
@@ -1145,7 +1445,7 @@ export const api = {
   // Rate limiting
   getRateLimits: (appId: string, environment: string) =>
     request<any>(`/apps/${appId}/rate-limits?environment=${environment}`),
-  updateRateLimits: (appId: string, data: { environment: string; limits: Record<string, string> }) =>
+  updateRateLimits: (appId: string, data: { environment: string; limits: Record<string, string>; proxies?: number }) =>
     request<any>(`/apps/${appId}/rate-limits`, { method: 'PUT', body: JSON.stringify(data) }),
 
   listLogDrains: (project?: string) =>
@@ -1169,7 +1469,7 @@ export const api = {
     request<any>(`/middlewares/${name}${force ? '?force=true' : ''}`, { method: 'DELETE' }),
 
   getAppMiddlewares: (appId: string, environment: string) =>
-    request<{ middlewares: string[]; inherited: boolean; environment: string }>(
+    request<{ middlewares: string[]; inherited: boolean; environment: string; notices?: Record<string, { active: boolean; message: string }> }>(
       `/apps/${appId}/middlewares?environment=${encodeURIComponent(environment)}`),
   updateAppMiddlewares: (appId: string, data: { environment: string; middlewares: string[]; inherit?: boolean }) =>
     request<any>(`/apps/${appId}/middlewares`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -1180,6 +1480,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+
+  // TLS certificates, per environment
+  getAppCertificates: (appId: string) =>
+    request<{ items: AppCertificate[] }>(`/apps/${appId}/certificates`),
 
   // Diagnostics -- why an app is not healthy
   getAppDiagnostics: (appId: string, environment?: string) => {
@@ -1234,7 +1538,7 @@ export const api = {
     return request<{ items: any[]; total: number }>(`/templates${q}`)
   },
 
-  deployTemplate: (templateId: string, data: { project: string; environments: string[]; name?: string; storageSize?: string; overrides?: Record<string, any> }) =>
+  deployTemplate: (templateId: string, data: { project: string; environments: string[]; name?: string; storageSize?: string; domain?: string; clusterIssuer?: string; overrides?: Record<string, any> }) =>
     request<any>(`/templates/${templateId}/deploy`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -1247,14 +1551,14 @@ export const api = {
       `/settings/git-connections${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`),
 
   createGitConnection: (data: {
-    provider: 'gitlab' | 'bitbucket'
+    provider: 'github' | 'gitlab' | 'bitbucket'
     displayName?: string
     baseUrl?: string
     account?: string
     token: string
     webhookSecret?: string
   }) =>
-    request<{ id: string; provider: string; displayName: string; host: string; webhookPath: string }>(
+    request<{ id: string; provider: string; displayName: string; host: string; webhookPath: string; webhookSecret?: string }>(
       '/settings/git-connections', { method: 'POST', body: JSON.stringify(data) }),
 
   deleteGitConnection: (id: string) =>
@@ -1280,6 +1584,11 @@ export const api = {
     request<{
       installed: boolean
       namespace: string
+      // These four only while it is not installed.
+      version?: string
+      installing?: boolean
+      canInstall?: boolean
+      lastError?: string
       // The optional cert-manager webhook cPanel DNS-01 needs; absent when cert-manager is not installed.
       cpanelWebhook?: {
         installed: boolean
@@ -1290,6 +1599,9 @@ export const api = {
         lastError?: string
       }
     }>('/settings/ssl-providers/status'),
+  installCertManager: (reauthGrant: string) =>
+    request<{ status: string; job?: string }>('/settings/ssl-providers/cert-manager', { method: 'POST', reauthGrant }),
+
   // Re-runs helm at the installed version with certManager.cpanelWebhook.enabled=true.
   installCPanelWebhook: (reauthGrant: string) =>
     request<{ status: string; job?: string }>('/settings/ssl-providers/cpanel-webhook', {
@@ -1301,8 +1613,15 @@ export const api = {
     request<UIDomainStatus>('/settings/ui-domain'),
 
   setUIDomain: (settings: UIDomainSettings) =>
-    request<{ settings: UIDomainSettings; previous: UIDomainSettings; helmValues: string[]; note: string }>(
+    request<{ settings: UIDomainSettings; previous: UIDomainSettings; url: string }>(
       '/settings/ui-domain', { method: 'PUT', body: JSON.stringify(settings) }),
+
+  getDashboardMiddlewares: () =>
+    request<DashboardMiddlewares>('/settings/ui-domain/middlewares'),
+
+  setDashboardMiddlewares: (middlewares: string[], allowLockout: boolean) =>
+    request<{ middlewares: string[] }>(
+      '/settings/ui-domain/middlewares', { method: 'PUT', body: JSON.stringify({ middlewares, allowLockout }) }),
 
   listSSLProviders: () =>
     request<{ providers: SSLProvider[]; certManagerInstalled: boolean; default: string }>('/settings/ssl-providers'),

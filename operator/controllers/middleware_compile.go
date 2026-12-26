@@ -52,7 +52,7 @@ func compileMiddleware(spec vestav1alpha1.VestaMiddlewareSpec) (map[string]inter
 		if spec.RateLimit == nil {
 			return nil, missingBody("rateLimit")
 		}
-		return out("rateLimit", spec.RateLimit)
+		return compileRateLimit(spec.RateLimit)
 
 	case "basicAuth":
 		if spec.BasicAuth == nil {
@@ -227,6 +227,39 @@ func composeMiddlewareAnnotation(platform, app, existing []string) string {
 	return strings.Join(ordered, ",")
 }
 
+// compileRateLimit spells out sourceCriterion, whose shape differs from ours: Traefik nests
+// the depth under ipStrategy. Passed through as "ipDepth" it was an unknown field, which
+// Kubernetes drops without complaint, leaving every client behind a proxy in one bucket.
+func compileRateLimit(rl *vestav1alpha1.RateLimitMiddleware) (map[string]interface{}, error) {
+	if rl.Average < 0 || rl.Burst < 0 {
+		return nil, fmt.Errorf("rateLimit average and burst cannot be negative")
+	}
+	body, err := toMap(rl)
+	if err != nil {
+		return nil, err
+	}
+	delete(body, "sourceCriterion")
+	if src := rl.SourceCriterion; src != nil {
+		criterion := map[string]interface{}{}
+		if src.RequestHeaderName != "" {
+			criterion["requestHeaderName"] = src.RequestHeaderName
+		}
+		if src.RequestHost {
+			criterion["requestHost"] = true
+		}
+		if src.IPDepth > 0 {
+			criterion["ipStrategy"] = map[string]interface{}{"depth": int64(src.IPDepth)}
+		}
+		if len(criterion) > 1 {
+			return nil, fmt.Errorf("rateLimit sourceCriterion takes one of requestHeaderName, requestHost or ipDepth")
+		}
+		if len(criterion) == 1 {
+			body["sourceCriterion"] = criterion
+		}
+	}
+	return map[string]interface{}{"rateLimit": body}, nil
+}
+
 // isVestaManagedMiddlewareRef reports whether a router.middlewares entry is one Vesta
 // writes for itself: the app's HTTPS redirect, its domain-redirect middleware, or a
 // projection of a VestaMiddleware.
@@ -246,6 +279,11 @@ func isVestaManagedMiddlewareRef(ref, namespace, appName string) bool {
 	}
 	name := strings.TrimSuffix(strings.TrimPrefix(ref, prefix), "@kubernetescrd")
 
+	for _, limit := range rateLimitMiddlewareNames(appName) {
+		if name == limit {
+			return true
+		}
+	}
 	return name == appName+"-https-redirect" ||
 		name == appName ||
 		strings.HasPrefix(name, middlewareProjectionPrefix)

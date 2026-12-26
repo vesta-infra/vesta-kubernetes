@@ -68,20 +68,69 @@ func (d *DB) GetBuild(ctx context.Context, id string) (*Build, error) {
 	return &b, nil
 }
 
-func (d *DB) UpdateBuildStatus(ctx context.Context, id, status string, errorMsg string) error {
-	var query string
+// UpdateBuildStatus moves a build along. A build that has already finished is left as it is:
+// the watcher outlives a cancelled build's Job and would otherwise report it as timed out.
+//
+// It reports whether the build moved. During a rolling upgrade two API processes watch the
+// same build, and that is how exactly one of them gets to announce the outcome.
+func (d *DB) UpdateBuildStatus(ctx context.Context, id, status string, errorMsg string) (bool, error) {
+	set := `status = $2, error_message = $3`
 	switch status {
 	case "running":
-		query = `UPDATE builds SET status = $2, started_at = now() WHERE id = $1`
+		set += `, started_at = now()`
 	case "success", "failed", "cancelled":
-		query = `UPDATE builds SET status = $2, error_message = $3, finished_at = now(),
-		         duration_ms = EXTRACT(EPOCH FROM (now() - COALESCE(started_at, created_at)))::int * 1000
-		         WHERE id = $1`
-	default:
-		query = `UPDATE builds SET status = $2, error_message = $3 WHERE id = $1`
+		set += `, finished_at = now(),
+		         duration_ms = EXTRACT(EPOCH FROM (now() - COALESCE(started_at, created_at)))::int * 1000`
 	}
-	_, err := d.ExecContext(ctx, query, id, status, errorMsg)
-	return err
+	res, err := d.ExecContext(ctx,
+		`UPDATE builds SET `+set+` WHERE id = $1 AND status IN ('pending', 'running')`, id, status, errorMsg)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// OpenBuilds lists builds that have not finished, oldest first.
+func (d *DB) OpenBuilds(ctx context.Context) ([]Build, error) {
+	rows, err := d.QueryContext(ctx,
+		`SELECT id, app_id, project_id, environment, status, commit_sha, branch, repository, image, job_name, triggered_by, created_at
+		 FROM builds WHERE status IN ('pending', 'running') ORDER BY created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("query open builds: %w", err)
+	}
+	defer rows.Close()
+
+	var builds []Build
+	for rows.Next() {
+		var b Build
+		if err := rows.Scan(&b.ID, &b.AppID, &b.ProjectID, &b.Environment, &b.Status, &b.CommitSHA,
+			&b.Branch, &b.Repository, &b.Image, &b.JobName, &b.TriggeredBy, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		builds = append(builds, b)
+	}
+	return builds, rows.Err()
+}
+
+// BuildSuperseded reports whether something newer than this build has reached its
+// environment: a later build, or a deploy, rollback or scheduled deploy made after this one's Job finished.
+func (d *DB) BuildSuperseded(ctx context.Context, b Build, finishedAt time.Time) (bool, error) {
+	var superseded bool
+	err := d.QueryRowContext(ctx,
+		`SELECT EXISTS (
+			SELECT 1 FROM builds
+			WHERE app_id = $1 AND environment = $2 AND id <> $3 AND status = 'success' AND created_at > $4
+		 ) OR EXISTS (
+			SELECT 1 FROM audit_log
+			WHERE resource_type = 'app' AND resource_id = $1 AND environment = $2
+			  AND action IN ('deploy', 'rollback') AND created_at >= $5
+		 ) OR EXISTS (
+			SELECT 1 FROM scheduled_deployments
+			WHERE app_id = $1 AND environment IN ($2, '') AND status = 'completed' AND scheduled_at >= $5
+		 )`,
+		b.AppID, b.Environment, b.ID, b.CreatedAt, finishedAt).Scan(&superseded)
+	return superseded, err
 }
 
 func (d *DB) ListBuilds(ctx context.Context, f BuildFilter) ([]Build, int, error) {

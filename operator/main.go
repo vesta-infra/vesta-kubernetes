@@ -91,7 +91,23 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Shared, so that a sign-in to a store is reused by every secret read from it.
+	secretStores := &controllers.SecretStores{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		TokenFile: envOrDefault("VESTA_VAULT_TOKEN_FILE", "/var/run/secrets/vesta/vault/token"),
+	}
+
+	if err = (&controllers.VestaSecretStoreReconciler{
+		Client: mgr.GetClient(),
+		Stores: secretStores,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "VestaSecretStore")
+		os.Exit(1)
+	}
+
 	if err = (&controllers.VestaSecretReconciler{
+		Stores: secretStores,
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		// Uncached, for verifying a Secret immediately after writing it.
@@ -110,6 +126,11 @@ func main() {
 		Mapper: mgr.GetRESTMapper(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VestaMiddleware")
+		os.Exit(1)
+	}
+
+	if err = (&controllers.DashboardMiddlewareReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "DashboardMiddleware")
 		os.Exit(1)
 	}
 

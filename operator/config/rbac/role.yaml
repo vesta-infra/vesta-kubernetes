@@ -55,6 +55,12 @@ rules:
 - apiGroups: [ "kubernetes.getvesta.sh" ]
   resources: [ "vestasecrets/status" ]
   verbs: [ "get", "update", "patch" ]
+- apiGroups: [ "kubernetes.getvesta.sh" ]
+  resources: [ "vestasecretstores" ]
+  verbs: [ "get", "list", "watch", "create", "update", "patch", "delete" ]
+- apiGroups: [ "kubernetes.getvesta.sh" ]
+  resources: [ "vestasecretstores/status" ]
+  verbs: [ "get", "update", "patch" ]
 
 # Core resources
 - apiGroups: [ "" ]
@@ -115,6 +121,10 @@ rules:
 - apiGroups: [ "cert-manager.io" ]
   resources: [ "certificates" ]
   verbs: [ "get", "list", "watch" ]
+# Why a certificate is stuck, such as a DNS record that does not resolve.
+- apiGroups: [ "acme.cert-manager.io" ]
+  resources: [ "challenges" ]
+  verbs: [ "get", "list" ]
 
 # Detect whether cert-manager is installed at all, so the UI can offer the install
 # instructions instead of a form that would silently produce nothing.

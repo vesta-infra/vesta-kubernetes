@@ -95,8 +95,9 @@ type mcpRestartInput struct {
 }
 
 type mcpScaleInput struct {
-	AppID    string `json:"appId" jsonschema:"the app's id"`
-	Replicas int    `json:"replicas" jsonschema:"replica count, at least 1; applies to the app as a whole"`
+	AppID       string `json:"appId" jsonschema:"the app's id"`
+	Environment string `json:"environment" jsonschema:"environment to scale"`
+	Replicas    int    `json:"replicas" jsonschema:"replica count, at least 1; 0 is refused"`
 }
 
 // newMCPServer builds the server and registers its tools. Write tools are only
@@ -251,18 +252,18 @@ func registerMCPWriteTools(s *mcp.Server) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scale",
-		Description: "Set an app's replica count. This applies to the app itself, not to a single environment.",
+		Description: "Set how many replicas an app runs in one environment. Refused where autoscaling is on.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &notDestructive, IdempotentHint: true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpScaleInput) (*mcp.CallToolResult, any, error) {
-		if err := requireFields(map[string]string{"appId": in.AppID}); err != nil {
+		if err := requireFields(map[string]string{"appId": in.AppID, "environment": in.Environment}); err != nil {
 			return nil, nil, err
 		}
-		// The API binds replicas as `required`, which rejects 0 as missing; refuse here
-		// with a clearer message than the validator's.
+		// The API accepts 0, which takes the app offline. A model leaving the field out
+		// also arrives here as 0, so that is not something to do on its say-so.
 		if in.Replicas < 1 {
 			return nil, nil, fmt.Errorf("replicas must be at least 1")
 		}
-		return mcpSend("POST", appPath(in.AppID, "/scale"), map[string]any{"replicas": in.Replicas})
+		return mcpSend("POST", appPath(in.AppID, "/scale"), map[string]any{"environment": in.Environment, "replicas": in.Replicas})
 	})
 }
 

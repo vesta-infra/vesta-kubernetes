@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
 )
@@ -69,6 +71,11 @@ var reasonHints = map[string]string{
 	"QuotaExceeded":              "The namespace resource quota is exhausted. Lower the pod size or replicas, or raise the quota.",
 	"Forbidden":                  "The platform lacks permission for this operation. Check the Vesta service account's RBAC.",
 	"MissingDependency":          "Something the app references does not exist yet, such as a secret or environment.",
+	"ContainerExited":            "The app's command finished instead of staying up. Check the start command runs a server or worker in the foreground.",
+	"PodNotReady":                "The containers are running but Kubernetes has lost confidence in the pod, usually because its node stopped responding.",
+	"Evicted":                    "The node ran short of memory or disk and removed this pod. Set memory requests closer to real use, or add node capacity.",
+	"ReplicasUnavailable":        "Some replicas are missing. If this lasts more than a few minutes, check the cluster warnings below.",
+	"DiagnosticsUnavailable":     "Vesta could not read this environment from the cluster. Check the API's connection and its permissions.",
 	"BackOff":                    "Kubernetes is backing off after repeated failures. The earlier events explain the original cause.",
 }
 
@@ -120,16 +127,24 @@ func (h *Handler) GetAppDiagnostics(c *gin.Context) {
 		}
 
 		pods, err := h.K8s.ListPods(c.Request.Context(), namespace, fmt.Sprintf("kubernetes.getvesta.sh/app=%s", appID))
-		if err == nil {
+		if err != nil {
+			diag.Issues = append(diag.Issues, diagnosticIssue{
+				Severity: "warning", Reason: "DiagnosticsUnavailable",
+				Message: "Could not list pods: " + firstLineOf(err.Error()), Hint: hintFor("DiagnosticsUnavailable"),
+			})
+		} else {
 			podNames := map[string]bool{}
 			for _, pod := range pods {
 				if _, isCronPod := pod.Labels["kubernetes.getvesta.sh/cronjob"]; isCronPod {
 					continue
 				}
 				podNames[pod.Name] = true
-				diag.TotalPods++
-				if podIsReady(pod) {
-					diag.ReadyPods++
+				// Evicted pods stay listed after they are replaced; they are not replicas.
+				if pod.Status.Phase != corev1.PodFailed && pod.DeletionTimestamp == nil {
+					diag.TotalPods++
+					if podIsReady(pod) {
+						diag.ReadyPods++
+					}
 				}
 				diag.Issues = append(diag.Issues, diagnosePodForAPI(pod)...)
 			}
@@ -138,7 +153,13 @@ func (h *Handler) GetAppDiagnostics(c *gin.Context) {
 			// status at all -- failed scheduling, failed mounts, quota rejections.
 			if events, err := h.K8s.ListEvents(c.Request.Context(), namespace); err == nil {
 				diag.Events = relevantEvents(events, appID, podNames)
+				addProbeFailures(diag.Issues, events)
 			}
+
+			if deploy, err := h.K8s.Clientset.AppsV1().Deployments(namespace).Get(c.Request.Context(), appID, metav1.GetOptions{}); err == nil {
+				diag.Issues = append(diag.Issues, diagnoseDeploymentForAPI(deploy, diag.Issues)...)
+			}
+			sortIssues(diag.Issues)
 		}
 
 		results = append(results, diag)
@@ -152,6 +173,73 @@ func (h *Handler) GetAppDiagnostics(c *gin.Context) {
 		"hint":         hintFor(statusReason),
 		"environments": results,
 		"checkedAt":    time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// addProbeFailures says what the health check actually got back. Kubernetes records
+// that only in an event; the container status just says "not ready". Events are
+// expected newest first.
+func addProbeFailures(issues []diagnosticIssue, events []corev1.Event) {
+	for i := range issues {
+		if issues[i].Reason != "ContainerNotReady" {
+			continue
+		}
+		for _, e := range events {
+			if e.Reason == "Unhealthy" && e.InvolvedObject.Name == issues[i].Pod &&
+				strings.Contains(e.InvolvedObject.FieldPath, "{"+issues[i].Container+"}") {
+				issues[i].Message += ". " + firstLineOf(e.Message)
+				break
+			}
+		}
+	}
+}
+
+// diagnoseDeploymentForAPI reports what no pod can: pods that were never created, a
+// stalled rollout, and missing replicas nothing else in found accounts for.
+func diagnoseDeploymentForAPI(deploy *appsv1.Deployment, found []diagnosticIssue) []diagnosticIssue {
+	var issues []diagnosticIssue
+	for _, cond := range deploy.Status.Conditions {
+		if (cond.Type == appsv1.DeploymentReplicaFailure && cond.Status == corev1.ConditionTrue) ||
+			(cond.Type == appsv1.DeploymentProgressing && cond.Status == corev1.ConditionFalse) {
+			issues = append(issues, diagnosticIssue{
+				Severity: "error", Reason: cond.Reason, Message: firstLineOf(cond.Message), Hint: hintFor(cond.Reason),
+			})
+		}
+	}
+
+	desired := int32(1)
+	if deploy.Spec.Replicas != nil {
+		desired = *deploy.Spec.Replicas
+	}
+	explained := len(issues) > 0
+	for _, i := range found {
+		explained = explained || i.Severity != "info"
+	}
+	if deploy.Status.AvailableReplicas < desired && !explained {
+		issues = append(issues, diagnosticIssue{
+			Severity: "warning",
+			Reason:   "ReplicasUnavailable",
+			Message: fmt.Sprintf("%d of %d replicas are available. The others have not started or have only just become ready.",
+				deploy.Status.AvailableReplicas, desired),
+			Hint: hintFor("ReplicasUnavailable"),
+		})
+	}
+	return issues
+}
+
+// sortIssues puts what is broken above what is merely worth knowing.
+func sortIssues(issues []diagnosticIssue) {
+	rank := map[string]int{"error": 0, "warning": 1}
+	sort.SliceStable(issues, func(i, j int) bool {
+		a, ok := rank[issues[i].Severity]
+		if !ok {
+			a = 2
+		}
+		b, ok := rank[issues[j].Severity]
+		if !ok {
+			b = 2
+		}
+		return a < b
 	})
 }
 
@@ -172,6 +260,20 @@ func podIsReady(pod corev1.Pod) bool {
 func diagnosePodForAPI(pod corev1.Pod) []diagnosticIssue {
 	var issues []diagnosticIssue
 
+	// Pods on their way out exit with codes that look like crashes.
+	if pod.DeletionTimestamp != nil {
+		return []diagnosticIssue{{Severity: "info", Reason: "Terminating", Message: "Shutting down", Pod: pod.Name}}
+	}
+	// An evicted pod carries its reason on the pod, not on a container.
+	if pod.Status.Phase == corev1.PodFailed {
+		reason := pod.Status.Reason
+		if reason == "" {
+			reason = "PodFailed"
+		}
+		return []diagnosticIssue{{Severity: "info", Reason: reason,
+			Message: strings.TrimSpace("Stopped by the cluster. " + firstLineOf(pod.Status.Message)), Pod: pod.Name, Hint: hintFor(reason)}}
+	}
+
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse && cond.Reason != "" {
 			issues = append(issues, diagnosticIssue{
@@ -187,7 +289,8 @@ func diagnosePodForAPI(pod corev1.Pod) []diagnosticIssue {
 	statuses := append([]corev1.ContainerStatus{}, pod.Status.InitContainerStatuses...)
 	statuses = append(statuses, pod.Status.ContainerStatuses...)
 
-	for _, cs := range statuses {
+	for i, cs := range statuses {
+		isInit := i < len(pod.Status.InitContainerStatuses)
 		switch {
 		case cs.State.Waiting != nil && cs.State.Waiting.Reason != "":
 			reason := cs.State.Waiting.Reason
@@ -232,15 +335,44 @@ func diagnosePodForAPI(pod corev1.Pod) []diagnosticIssue {
 				Hint:      hintFor(reason),
 			})
 
-		case cs.State.Running != nil && !cs.Ready:
+		// Init containers are meant to finish; an app's own container is not.
+		case cs.State.Terminated != nil && !isInit:
 			issues = append(issues, diagnosticIssue{
-				Severity:  "warning",
-				Reason:    "ContainerNotReady",
-				Message:   "Running but not passing its readiness check",
+				Severity:  "error",
+				Reason:    "ContainerExited",
+				Message:   "Finished and exited without an error; an app has to keep running",
 				Pod:       pod.Name,
 				Container: cs.Name,
 				Restarts:  cs.RestartCount,
-				Hint:      hintFor("ContainerNotReady"),
+				Hint:      hintFor("ContainerExited"),
+			})
+
+		case cs.State.Running != nil && !cs.Ready && isInit:
+			issues = append(issues, diagnosticIssue{
+				Severity:  "info",
+				Reason:    "PodInitializing",
+				Message:   "Still running; the app starts once it finishes",
+				Pod:       pod.Name,
+				Container: cs.Name,
+			})
+
+		case cs.State.Running != nil && !cs.Ready:
+			message, hint := "Running but not passing its readiness check", hintFor("ContainerNotReady")
+			// Coming back from a crash is a different problem from a wrong health check.
+			if t := cs.LastTerminationState.Terminated; t != nil {
+				message += ". Last stopped by: " + describeExit(t)
+				if t.Reason == "OOMKilled" {
+					hint = hintFor("OOMKilled")
+				}
+			}
+			issues = append(issues, diagnosticIssue{
+				Severity:  "warning",
+				Reason:    "ContainerNotReady",
+				Message:   message,
+				Pod:       pod.Name,
+				Container: cs.Name,
+				Restarts:  cs.RestartCount,
+				Hint:      hint,
 			})
 
 		case cs.RestartCount > 0 && cs.Ready:
@@ -248,7 +380,7 @@ func diagnosePodForAPI(pod corev1.Pod) []diagnosticIssue {
 			issues = append(issues, diagnosticIssue{
 				Severity:  "info",
 				Reason:    "ContainerRestarted",
-				Message:   fmt.Sprintf("Recovered after %d restart(s)", cs.RestartCount),
+				Message:   recoveredMessage(cs),
 				Pod:       pod.Name,
 				Container: cs.Name,
 				Restarts:  cs.RestartCount,
@@ -256,7 +388,33 @@ func diagnosePodForAPI(pod corev1.Pod) []diagnosticIssue {
 		}
 	}
 
+	// Every container is fine but the pod is not: the node has stopped reporting.
+	if podIsReady(pod) {
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodReady && cond.Status != corev1.ConditionTrue {
+				message := "Marked not ready although its containers are running"
+				if pod.Spec.NodeName != "" {
+					message += ". Check that node " + pod.Spec.NodeName + " is healthy"
+				}
+				if detail := firstLineOf(cond.Message); detail != "" {
+					message += ": " + detail
+				}
+				issues = append(issues, diagnosticIssue{
+					Severity: "warning", Reason: "PodNotReady", Message: message, Pod: pod.Name, Hint: hintFor("PodNotReady"),
+				})
+			}
+		}
+	}
+
 	return issues
+}
+
+func recoveredMessage(cs corev1.ContainerStatus) string {
+	message := fmt.Sprintf("Recovered after %d restart(s)", cs.RestartCount)
+	if t := cs.LastTerminationState.Terminated; t != nil {
+		message += ". Last stopped by: " + describeExit(t)
+	}
+	return message
 }
 
 func describeExit(t *corev1.ContainerStateTerminated) string {
@@ -268,7 +426,7 @@ func describeExit(t *corev1.ContainerStateTerminated) string {
 	case t.Reason == "OOMKilled":
 		parts = append(parts, "exceeded its memory limit")
 	case t.ExitCode == 137:
-		parts = append(parts, "exit 137, usually the memory limit")
+		parts = append(parts, "exit 137, usually a failed health check or running out of memory")
 	case t.ExitCode != 0:
 		parts = append(parts, fmt.Sprintf("exit code %d", t.ExitCode))
 	}

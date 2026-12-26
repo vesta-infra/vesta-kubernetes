@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"kubernetes.getvesta.sh/api/internal/k8s"
+	"kubernetes.getvesta.sh/api/internal/middleware"
 	"kubernetes.getvesta.sh/api/internal/models"
 )
 
@@ -23,6 +24,7 @@ var wsUpgrader = websocket.Upgrader{
 	CheckOrigin:     checkWebSocketOrigin,
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
+	Subprotocols:    []string{middleware.WebSocketProtocol},
 }
 
 func (h *Handler) StreamLogs(c *gin.Context) {

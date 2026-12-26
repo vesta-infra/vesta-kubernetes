@@ -41,7 +41,9 @@ var defaultPodSizes = []map[string]interface{}{
 }
 
 func (h *Handler) ListPodSizes(c *gin.Context) {
-	configs, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaConfigGVR, vestaSystemNS, "")
+	// Cluster-scoped: asking for it in a namespace finds nothing, and every custom size used
+	// to be hidden behind the defaults that way.
+	configs, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaConfigGVR, "", "")
 	if err != nil || len(configs.Items) == 0 {
 		c.JSON(http.StatusOK, models.ListResponse{Items: defaultPodSizes, Total: len(defaultPodSizes)})
 		return
@@ -216,6 +218,9 @@ func (h *Handler) CreateApp(c *gin.Context) {
 		},
 		"spec": spec,
 	}
+	if !req.Start {
+		createStopped(obj)
+	}
 
 	result, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, obj)
 	if err != nil {
@@ -254,6 +259,7 @@ func (h *Handler) ListApps(c *gin.Context) {
 		return
 	}
 
+	domains := h.appDomains(c.Request.Context(), list.Items)
 	items := make([]map[string]interface{}, len(list.Items))
 	for i, item := range list.Items {
 		spec, _, _ := unstructuredNestedMap(item.Object, "spec")
@@ -262,6 +268,7 @@ func (h *Handler) ListApps(c *gin.Context) {
 		items[i] = map[string]interface{}{
 			"id":           item.GetName(),
 			"name":         item.GetName(),
+			"domains":      domains[item.GetName()],
 			"namespace":    item.GetNamespace(),
 			"project":      getNestedString(spec, "project"),
 			"environments": environments,
@@ -546,6 +553,7 @@ func (h *Handler) CloneApp(c *gin.Context) {
 		newSpec[k] = v
 	}
 	newSpec["project"] = project
+	withoutIngress(newSpec)
 
 	obj := map[string]interface{}{
 		"apiVersion": "kubernetes.getvesta.sh/v1alpha1",
@@ -559,6 +567,7 @@ func (h *Handler) CloneApp(c *gin.Context) {
 		},
 		"spec": newSpec,
 	}
+	createStopped(obj)
 
 	result, err := h.K8s.CreateResource(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, obj)
 	if err != nil {

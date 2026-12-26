@@ -3,14 +3,15 @@ import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
+import { matchApp, searchTerm } from '../lib/appSearch'
 import { Icon, Kbd, StatusBadge } from './ui'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 export const SEARCH_SHORTCUT = isMac ? '⌘K' : 'Ctrl K'
 
 /**
- * App search (⌘K / Ctrl+K). Searches the apps the user can already list, by name or
- * project, case-insensitively. Duplicate names are told apart by project and
+ * App search (⌘K / Ctrl+K). Searches the apps the user can already list, by name,
+ * project or domain, case-insensitively. Duplicate names are told apart by project and
  * environment. Escape closes and focus returns to whatever opened it.
  */
 export function CommandSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -40,20 +41,15 @@ export function CommandSearch({ open, onClose }: { open: boolean; onClose: () =>
   }, [open])
 
   const results = useMemo(() => {
-    const items: any[] = data?.items ?? []
-    const needle = q.trim().toLowerCase()
-    const matched = needle
-      ? items.filter((a) =>
-          a.name?.toLowerCase().includes(needle) ||
-          (a.projectName || a.project || '').toLowerCase().includes(needle))
-      : items
-    // Prefix matches first, then alphabetical; stable on id.
-    return [...matched]
-      .sort((a, b) => {
-        const ap = needle && a.name?.toLowerCase().startsWith(needle) ? 0 : 1
-        const bp = needle && b.name?.toLowerCase().startsWith(needle) ? 0 : 1
-        return ap - bp || (a.name || '').localeCompare(b.name || '') || String(a.id).localeCompare(String(b.id))
+    const term = searchTerm(q)
+    // Closest matches first, then alphabetical; stable on id.
+    return (data?.items ?? [])
+      .flatMap((a: any) => {
+        const match = matchApp(a, term)
+        return match ? [{ ...a, match }] : []
       })
+      .sort((a: any, b: any) =>
+        a.match.rank - b.match.rank || (a.name || '').localeCompare(b.name || '') || String(a.id).localeCompare(String(b.id)))
       .slice(0, 50)
   }, [data?.items, q])
 
@@ -91,7 +87,7 @@ export function CommandSearch({ open, onClose }: { open: boolean; onClose: () =>
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search apps by name or project"
+            placeholder="Search apps by name, project or domain"
             className="flex-1 h-full bg-transparent border-0 text-body text-text-primary placeholder:text-text-tertiary outline-none focus:shadow-none"
             role="combobox"
             aria-expanded="true"
@@ -108,7 +104,7 @@ export function CommandSearch({ open, onClose }: { open: boolean; onClose: () =>
           {!isLoading && !isError && results.length === 0 && (
             <li className="px-4 py-6 text-meta text-text-tertiary text-center">{q ? `No apps match “${q}”` : 'No apps yet'}</li>
           )}
-          {results.map((app, i) => {
+          {results.map((app: any, i: number) => {
             const envs: string[] = (app.environments || []).map((e: any) => (typeof e === 'string' ? e : e.name))
             return (
               <li
@@ -126,7 +122,7 @@ export function CommandSearch({ open, onClose }: { open: boolean; onClose: () =>
                   <p className="text-body text-text-primary truncate">{app.name}</p>
                   <p className="text-[12px] font-mono text-text-tertiary truncate">
                     {app.projectName || app.project || '—'}
-                    {envs.length > 0 && <> · {envs.join(', ')}</>}
+                    {app.match.domain ? <> · <span className="text-text-secondary">{app.match.domain}</span></> : envs.length > 0 && <> · {envs.join(', ')}</>}
                   </p>
                 </div>
                 <StatusBadge phase={app.status?.phase} />
