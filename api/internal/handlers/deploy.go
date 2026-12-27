@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	"kubernetes.getvesta.sh/api/internal/k8s"
 	"kubernetes.getvesta.sh/api/internal/models"
@@ -639,6 +641,41 @@ func (h *Handler) SleepApp(c *gin.Context) {
 	}, "sleep", "app.slept", "sleeping")
 }
 
+// restoreZeroReplicas gives an app one pod per environment when all of them are set to none.
+//
+// Such an app is shown as sleeping, so it can be woken, but going back to the replicas it is
+// set to would leave it with none. While any environment has some, the ones at zero are
+// taken as meant.
+func (h *Handler) restoreZeroReplicas(ctx context.Context, appID string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		app, err := h.K8s.GetResource(ctx, k8s.VestaAppGVR, vestaSystemNS, appID)
+		if err != nil {
+			return err
+		}
+		environments, _, _ := unstructuredNestedSlice(app.Object, "spec", "environments")
+		if len(environments) == 0 {
+			return nil
+		}
+		for _, raw := range environments {
+			env, _ := raw.(map[string]interface{})
+			autoscale, _ := env["autoscale"].(map[string]interface{})
+			replicas, set := wholeNumber(env["replicas"])
+			// Unset means one, and an autoscaler ignores the number.
+			if !set || replicas != 0 || autoscale["enabled"] == true {
+				return nil
+			}
+		}
+		for _, raw := range environments {
+			raw.(map[string]interface{})["replicas"] = int64(1)
+		}
+		if err := unstructured.SetNestedSlice(app.Object, environments, "spec", "environments"); err != nil {
+			return err
+		}
+		_, err = h.K8s.UpdateResource(ctx, k8s.VestaAppGVR, vestaSystemNS, app)
+		return err
+	})
+}
+
 // WakeApp wakes an app from sleep.
 func (h *Handler) WakeApp(c *gin.Context) {
 	if refusedWith(c, h.checkApp(c, c.Param("appId"), rbac.ActionDeploy)) {
@@ -649,6 +686,10 @@ func (h *Handler) WakeApp(c *gin.Context) {
 	// the window.
 	if h.Sleep != nil {
 		h.Sleep.NoteWoken(c.Param("appId"))
+	}
+	if err := h.restoreZeroReplicas(c.Request.Context(), c.Param("appId")); err != nil {
+		c.JSON(http.StatusInternalServerError, models.ErrorResponse{Code: 500, Message: "failed to wake app: " + err.Error()})
+		return
 	}
 
 	h.patchLifecycle(c, map[string]interface{}{
