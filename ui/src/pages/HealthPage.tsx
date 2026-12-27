@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { PageHeader } from '../components/ui'
 
 export default function HealthPage() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['healthDashboard'],
     queryFn: () => api.getHealthDashboard(),
     refetchInterval: 15000,
@@ -34,7 +34,13 @@ export default function HealthPage() {
         </div>
       )}
 
-      {apps.length === 0 && !isLoading && (
+      {error && (
+        <div role="alert" className="card px-6 py-4 text-sm text-status-failed">
+          Could not load app health: {(error as Error).message}
+        </div>
+      )}
+
+      {apps.length === 0 && !isLoading && !error && (
         <div className="card px-6 py-12 text-center">
           <p className="text-sm text-text-tertiary">No apps found</p>
         </div>

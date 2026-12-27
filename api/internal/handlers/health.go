@@ -1,21 +1,46 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	corev1 "k8s.io/api/core/v1"
 	"kubernetes.getvesta.sh/api/internal/k8s"
+)
+
+const (
+	healthTimeout = 12 * time.Second
+	appLabel      = "kubernetes.getvesta.sh/app"
 )
 
 // GetHealthDashboard returns an aggregated health overview of all apps.
 func (h *Handler) GetHealthDashboard(c *gin.Context) {
 	projectFilter := c.Query("projectId")
 
-	appsList, err := h.K8s.ListResources(c.Request.Context(), k8s.VestaAppGVR, vestaSystemNS, "")
+	// An error the page can show is better than one that never finishes loading.
+	ctx, cancel := context.WithTimeout(c.Request.Context(), healthTimeout)
+	defer cancel()
+
+	appsList, err := h.K8s.ListResources(ctx, k8s.VestaAppGVR, vestaSystemNS, "")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": fmt.Sprintf("failed to list apps: %v", err)})
 		return
+	}
+
+	// One request for every app's pods. Asking app by app took longer the more apps there
+	// were, until the page asked again before the last answer had arrived.
+	pods, err := h.K8s.ListPods(ctx, "", appLabel)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "message": fmt.Sprintf("failed to list pods: %v", err)})
+		return
+	}
+	podsByApp := map[string][]corev1.Pod{}
+	for _, pod := range pods {
+		key := pod.Namespace + "/" + pod.Labels[appLabel]
+		podsByApp[key] = append(podsByApp[key], pod)
 	}
 
 	type appHealth struct {
@@ -95,23 +120,18 @@ func (h *Handler) GetHealthDashboard(c *gin.Context) {
 					envName = n
 				}
 				if envName != "" {
-					targetNS := fmt.Sprintf("%s-%s", project, envName)
-					labelSelector := fmt.Sprintf("kubernetes.getvesta.sh/app=%s", app.GetName())
-					pods, err := h.K8s.ListPods(c.Request.Context(), targetNS, labelSelector)
-					if err == nil {
-						ah.TotalPods = len(pods)
-						for _, pod := range pods {
-							if pod.Status.Phase == "Running" {
-								ready := true
-								for _, cs := range pod.Status.ContainerStatuses {
-									if !cs.Ready {
-										ready = false
-									}
-									ah.Restarts += cs.RestartCount
+					for _, pod := range podsByApp[fmt.Sprintf("%s-%s/%s", project, envName, app.GetName())] {
+						ah.TotalPods++
+						if pod.Status.Phase == "Running" {
+							ready := true
+							for _, cs := range pod.Status.ContainerStatuses {
+								if !cs.Ready {
+									ready = false
 								}
-								if ready {
-									ah.ReadyPods++
-								}
+								ah.Restarts += cs.RestartCount
+							}
+							if ready {
+								ah.ReadyPods++
 							}
 						}
 					}
