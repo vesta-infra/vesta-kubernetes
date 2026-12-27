@@ -178,6 +178,10 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if refusedWith(c, err) {
 		return
 	}
+	profileBefore, err := json.Marshal(spec["securityProfile"])
+	if refusedWith(c, err) {
+		return
+	}
 	for k, v := range patch {
 		spec[k] = v
 	}
@@ -186,7 +190,21 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 			return
 		}
 	}
-	if refusedWith(c, h.checkQuotaChange(c, projectID, quotaBefore, spec["quota"])) {
+	if profile, set := patch["securityProfile"]; set {
+		name, isText := profile.(string)
+		switch {
+		case profile == nil || (isText && name == ""):
+			// Back to the platform's.
+			delete(spec, "securityProfile")
+		case !validProfiles[name]:
+			c.JSON(http.StatusBadRequest, models.ErrorResponse{Code: 400, Message: "securityProfile must be one of legacy, baseline or restricted, or empty for the platform's"})
+			return
+		}
+	}
+	if refusedWith(c, h.checkOwnerChange(c, projectID, "the quota", quotaBefore, spec["quota"])) {
+		return
+	}
+	if refusedWith(c, h.checkOwnerChange(c, projectID, "the security level", profileBefore, spec["securityProfile"])) {
 		return
 	}
 	if refusedWith(c, h.checkProjectChanges(c, projectID, before, spec)) {
@@ -234,15 +252,16 @@ func (h *Handler) checkProjectChanges(c *gin.Context, project string, before app
 	return h.checkEnvironments(c, project, names, rbac.ActionWrite)
 }
 
-// checkQuotaChange asks the same of the project's quota as the route that sets one
-// environment's: it is the limit those are cut from, so it cannot be easier to change.
-func (h *Handler) checkQuotaChange(c *gin.Context, project string, before []byte, quota interface{}) error {
-	after, err := json.Marshal(quota)
+// checkOwnerChange refuses a change to a limit the project's apps are held to, from anyone
+// but its owner. For the quota that is what the route setting one environment's asks: it is
+// what those are cut from, so it cannot be easier to change.
+func (h *Handler) checkOwnerChange(c *gin.Context, project, what string, before []byte, value interface{}) error {
+	after, err := json.Marshal(value)
 	if err != nil || bytes.Equal(before, after) {
 		return err
 	}
 	if !h.roleAllowsIn(c, project, "", rbac.ActionAdmin) {
-		return errRefused{http.StatusForbidden, "insufficient permissions: changing the quota needs " + rbac.RequiredRole(rbac.ActionAdmin) + " on " + project}
+		return errRefused{http.StatusForbidden, "insufficient permissions: changing " + what + " needs " + rbac.RequiredRole(rbac.ActionAdmin) + " on " + project}
 	}
 	return h.checkEnvironments(c, project, nil, rbac.ActionAdmin)
 }

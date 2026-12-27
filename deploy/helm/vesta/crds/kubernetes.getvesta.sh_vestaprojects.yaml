@@ -393,6 +393,17 @@ spec:
                       type: string
                     type: array
                 type: object
+              securityProfile:
+                description: 'SecurityProfile is the pod hardening for this project''s
+                  apps, in place of the
+
+                  platform''s. An app that names its own keeps it. Empty inherits
+                  the platform''s.'
+                enum:
+                - legacy
+                - baseline
+                - restricted
+                type: string
           status:
             type: object
             properties:

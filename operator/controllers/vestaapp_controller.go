@@ -485,12 +485,13 @@ func (r *VestaAppReconciler) reconcileDeployment(ctx context.Context, app *vesta
 
 	replicas, writeReplicas := resolveReplicas(app.Spec.DesiredState, target.Config.Replicas, autoscalingEnabled)
 
-	// Fetch project for imagePullSecrets
+	// Fetch project for imagePullSecrets and its security profile. Going on after a failed
+	// read would restart the pods under the platform's profile instead.
 	var project vestav1alpha1.VestaProject
-	var projectPullSecrets []corev1.LocalObjectReference
-	if err := r.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Spec.Project}, &project); err == nil {
-		projectPullSecrets = project.Spec.ImagePullSecrets
+	if err := r.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Spec.Project}, &project); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("reading project %s: %w", app.Spec.Project, err)
 	}
+	projectPullSecrets := project.Spec.ImagePullSecrets
 
 	container := r.buildContainer(app, target.Config.Resources, target.Config.Name, target.Config.Image)
 
@@ -547,7 +548,7 @@ func (r *VestaAppReconciler) reconcileDeployment(ctx context.Context, app *vesta
 		})
 	}
 
-	podSpec := r.buildPodSpec(app, container, projectPullSecrets, target.Config.ImagePullSecrets)
+	podSpec := r.buildPodSpec(app, container, projectPullSecrets, target.Config.ImagePullSecrets, project.Spec.SecurityProfile)
 
 	// Set the per-app ServiceAccount (which has imagePullSecrets attached)
 	podSpec.ServiceAccountName = app.Name
@@ -1014,7 +1015,7 @@ func (r *VestaAppReconciler) buildProbe(hc *vestav1alpha1.HealthCheckConfig, run
 	return probe
 }
 
-func (r *VestaAppReconciler) buildPodSpec(app *vestav1alpha1.VestaApp, container corev1.Container, projectPullSecrets, envPullSecrets []corev1.LocalObjectReference) corev1.PodSpec {
+func (r *VestaAppReconciler) buildPodSpec(app *vestav1alpha1.VestaApp, container corev1.Container, projectPullSecrets, envPullSecrets []corev1.LocalObjectReference, projectProfile string) corev1.PodSpec {
 	podSpec := corev1.PodSpec{
 		Containers: []corev1.Container{container},
 	}
@@ -1067,18 +1068,18 @@ func (r *VestaAppReconciler) buildPodSpec(app *vestav1alpha1.VestaApp, container
 
 	// Hardening last, so it can see the app's own ports and mounts. Does nothing at all
 	// under the default profile, which is what every existing app resolves to.
-	ApplySecurityProfile(&podSpec, r.securityProfileFor(app))
+	ApplySecurityProfile(&podSpec, r.securityProfileFor(app, projectProfile))
 
 	return podSpec
 }
 
 // securityProfileFor resolves the hardening profile for one app.
-func (r *VestaAppReconciler) securityProfileFor(app *vestav1alpha1.VestaApp) string {
+func (r *VestaAppReconciler) securityProfileFor(app *vestav1alpha1.VestaApp, project string) string {
 	var platform string
 	if cfg := r.ConfigResolver.GetConfig(); cfg != nil && cfg.Security != nil {
 		platform = cfg.Security.Profile
 	}
-	return ResolveSecurityProfile(platform, app.Spec.SecurityProfile)
+	return ResolveSecurityProfile(platform, project, app.Spec.SecurityProfile)
 }
 
 func (r *VestaAppReconciler) reconcilePVCs(ctx context.Context, app *vestav1alpha1.VestaApp, namespace string) error {
@@ -2062,12 +2063,13 @@ func (r *VestaAppReconciler) reconcileCronJobs(ctx context.Context, app *vestav1
 		desiredCronJobs[fmt.Sprintf("%s-%s", app.Name, cj.Name)] = true
 	}
 
-	// Fetch project for imagePullSecrets
+	// Fetch project for imagePullSecrets and its security profile. Going on after a failed
+	// read would restart the pods under the platform's profile instead.
 	var project vestav1alpha1.VestaProject
-	var projectPullSecrets []corev1.LocalObjectReference
-	if err := r.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Spec.Project}, &project); err == nil {
-		projectPullSecrets = project.Spec.ImagePullSecrets
+	if err := r.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.Spec.Project}, &project); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("reading project %s: %w", app.Spec.Project, err)
 	}
+	projectPullSecrets := project.Spec.ImagePullSecrets
 
 	for _, cj := range app.Spec.Cronjobs {
 		cronjobName := fmt.Sprintf("%s-%s", app.Name, cj.Name)
@@ -2119,7 +2121,7 @@ func (r *VestaAppReconciler) reconcileCronJobs(ctx context.Context, app *vestav1
 			})
 		}
 
-		podSpec := r.buildPodSpec(app, container, projectPullSecrets, target.Config.ImagePullSecrets)
+		podSpec := r.buildPodSpec(app, container, projectPullSecrets, target.Config.ImagePullSecrets, project.Spec.SecurityProfile)
 		podSpec.ServiceAccountName = app.Name
 		switch cj.RestartPolicy {
 		case "Never":

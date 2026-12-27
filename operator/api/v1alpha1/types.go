@@ -55,7 +55,8 @@ type VestaAppSpec struct {
 	Addons   []AddonConfig   `json:"addons,omitempty"`
 	Sleep    *SleepConfig    `json:"sleep,omitempty"`
 
-	// SecurityProfile overrides the platform default for this app. Empty inherits it.
+	// SecurityProfile overrides the project's and the platform's for this app. Empty inherits
+	// the project's, then the platform's.
 	//
 	// The override exists because "restricted" is not a setting an instance can safely turn
 	// on for everything: one image that writes to its own filesystem would otherwise force
@@ -584,6 +585,11 @@ type VestaProjectSpec struct {
 	// isolated from everything outside itself, so staging cannot reach production's
 	// database any more than another project can.
 	NetworkIsolation *NetworkIsolationConfig `json:"networkIsolation,omitempty"`
+
+	// SecurityProfile is the pod hardening for this project's apps, in place of the
+	// platform's. An app that names its own keeps it. Empty inherits the platform's.
+	// +kubebuilder:validation:Enum=legacy;baseline;restricted
+	SecurityProfile string `json:"securityProfile,omitempty"`
 }
 
 type ProjectEnvironment struct {
@@ -727,13 +733,15 @@ type QuotaStatus struct {
 
 // SecurityConfig is the platform-wide hardening posture.
 type SecurityConfig struct {
-	// Profile is the default pod hardening for every app that does not name its own.
+	// Profile is the default pod hardening for every app that does not name its own and
+	// whose project does not either.
 	//
 	//   "legacy" (the default) sets no security context, which is what every app running
 	//     today already has. Changing this default would alter the behaviour of running
 	//     workloads on upgrade, so it does not change.
-	//   "baseline" forbids privilege escalation, drops all capabilities and applies the
-	//     runtime's default seccomp filter. Safe to turn on across an instance.
+	//   "baseline" forbids privilege escalation, drops every capability but the few an
+	//     image needs to start as root and switch to its own user, and applies the runtime's
+	//     default seccomp filter. Safe to turn on across an instance.
 	//   "restricted" adds a non-root user and a read-only root filesystem. Not safe to turn
 	//     on blindly -- images that write to their own filesystem will break -- so it is
 	//     best set per app.

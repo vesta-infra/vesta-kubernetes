@@ -360,7 +360,8 @@ spec:
                       \    today already has. Changing this default would alter the\
                       \ behaviour of running\n    workloads on upgrade, so it does\
                       \ not change.\n  \"baseline\" forbids privilege escalation,\
-                      \ drops all capabilities and applies the\n    runtime's default\
+                      \ drops every capability but the few an image needs to start\
+                      \ as root and switch to its own user, and applies the\n    runtime's default\
                       \ seccomp filter. Safe to turn on across an instance.\n  \"\
                       restricted\" adds a non-root user and a read-only root filesystem.\
                       \ Not safe to turn\n    on blindly -- images that write to their\

@@ -14,13 +14,14 @@ import (
 // platform that ships unhardened by default.
 //
 // So the default profile is "legacy", which sets nothing at all, and hardening is something
-// an operator opts into per instance or per app. The profiles below are ordered so that each
+// an operator opts into per instance, per project or per app. The profiles below are ordered so that each
 // step is one somebody can actually take:
 //
 //	legacy      nothing. What every existing app gets, and what it keeps on upgrade.
-//	baseline    the restrictions almost no app notices: no privilege escalation, no
-//	            capabilities, the default seccomp filter. Does NOT force a non-root user or
-//	            a read-only filesystem, because those are the two that break real images.
+//	baseline    the restrictions almost no app notices: no privilege escalation, only the
+//	            capabilities an image needs to start, the default seccomp filter. Does NOT
+//	            force a non-root user or a read-only filesystem, because those are the two
+//	            that break real images.
 //	restricted  baseline plus non-root and a read-only root filesystem.
 //
 // The gap between baseline and restricted is deliberate. Baseline is safe to turn on across
@@ -35,10 +36,10 @@ const (
 
 // ResolveSecurityProfile picks the profile for one app.
 //
-// An app's own setting wins, so a single image that cannot run hardened does not force the
-// whole instance back down to legacy.
-func ResolveSecurityProfile(platform, app string) string {
-	for _, candidate := range []string{app, platform} {
+// The closest setting wins: the app's own, then its project's, then the platform's. So an
+// image that cannot run hardened does not force everything else back down to legacy.
+func ResolveSecurityProfile(platform, project, app string) string {
+	for _, candidate := range []string{app, project, platform} {
 		switch candidate {
 		case ProfileBaseline, ProfileRestricted, ProfileLegacy:
 			return candidate
@@ -59,6 +60,12 @@ func Hardened(profile string) bool {
 // setting into a CreateContainerConfigError. Naming a UID means such an image runs instead.
 const restrictedUID int64 = 1000
 
+// startupCapabilities are what an image needs to start as root, take ownership of its data
+// and then carry on as its own user. The official postgres, mongo and redis images all do
+// this, and without these they exit before the database starts. Kubernetes' own baseline
+// standard allows them.
+var startupCapabilities = []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"}
+
 // SecurityContexts renders the pod- and container-level contexts for a profile.
 //
 // ports is what the container listens on, and it is here for one reason: dropping all
@@ -72,8 +79,12 @@ func SecurityContexts(profile string, ports []int32) (*corev1.PodSecurityContext
 	}
 
 	caps := &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+	// Restricted never runs as root, so it has nothing to switch from.
+	if profile == ProfileBaseline {
+		caps.Add = append(caps.Add, startupCapabilities...)
+	}
 	if needsPrivilegedPort(ports) {
-		caps.Add = []corev1.Capability{"NET_BIND_SERVICE"}
+		caps.Add = append(caps.Add, "NET_BIND_SERVICE")
 	}
 
 	container := &corev1.SecurityContext{
