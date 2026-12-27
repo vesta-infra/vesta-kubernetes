@@ -1016,7 +1016,8 @@ spec:
                 type: object
               securityProfile:
                 description: |-
-                  SecurityProfile overrides the platform default for this app. Empty inherits it.
+                  SecurityProfile overrides the project's and the platform's for this app. Empty inherits
+                  the project's, then the platform's.
 
                   The override exists because "restricted" is not a setting an instance can safely turn
                   on for everything: one image that writes to its own filesystem would otherwise force

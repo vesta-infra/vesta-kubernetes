@@ -1,9 +1,18 @@
 package controllers
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	vestav1alpha1 "kubernetes.getvesta.sh/operator/api/v1alpha1"
 )
 
 // The single most important property of this feature.
@@ -17,7 +26,7 @@ func TestDefaultProfileChangesNothing(t *testing.T) {
 		t.Run("profile="+name, func(t *testing.T) {
 			// Anything not an exact known profile has to fall back to legacy rather than
 			// being guessed at. A typo in platform config must not harden an instance.
-			resolved := ResolveSecurityProfile(name, "")
+			resolved := ResolveSecurityProfile(name, "", "")
 			if name != "legacy" && resolved != ProfileLegacy {
 				t.Fatalf("ResolveSecurityProfile(%q) = %q, want legacy", name, resolved)
 			}
@@ -40,20 +49,112 @@ func TestDefaultProfileChangesNothing(t *testing.T) {
 // An app's own setting wins, so one image that cannot run hardened does not force the whole
 // instance back to legacy.
 func TestAppOverridesPlatform(t *testing.T) {
-	cases := []struct{ platform, app, want string }{
-		{"restricted", "", "restricted"},
-		{"restricted", "legacy", "legacy"},
-		{"legacy", "restricted", "restricted"},
-		{"baseline", "restricted", "restricted"},
-		{"", "baseline", "baseline"},
-		{"", "", "legacy"},
-		{"baseline", "nonsense", "baseline"},
+	cases := []struct{ platform, project, app, want string }{
+		{"restricted", "", "", "restricted"},
+		{"restricted", "", "legacy", "legacy"},
+		{"legacy", "", "restricted", "restricted"},
+		{"baseline", "", "restricted", "restricted"},
+		{"", "", "baseline", "baseline"},
+		{"", "", "", "legacy"},
+		{"baseline", "", "nonsense", "baseline"},
+		// The project's sits between the two.
+		{"baseline", "legacy", "", "legacy"},
+		{"", "restricted", "", "restricted"},
+		{"baseline", "legacy", "restricted", "restricted"},
+		{"baseline", "restricted", "legacy", "legacy"},
+		{"baseline", "nonsense", "", "baseline"},
+		{"legacy", "baseline", "nonsense", "baseline"},
 	}
 	for _, tc := range cases {
-		if got := ResolveSecurityProfile(tc.platform, tc.app); got != tc.want {
-			t.Errorf("ResolveSecurityProfile(platform=%q, app=%q) = %q, want %q",
-				tc.platform, tc.app, got, tc.want)
+		if got := ResolveSecurityProfile(tc.platform, tc.project, tc.app); got != tc.want {
+			t.Errorf("ResolveSecurityProfile(platform=%q, project=%q, app=%q) = %q, want %q",
+				tc.platform, tc.project, tc.app, got, tc.want)
 		}
+	}
+}
+
+// The official database images start as root, take ownership of their data and switch to
+// their own user. Baseline used to refuse all three, so none of them started.
+func TestBaselineLetsAnImageSwitchToItsOwnUser(t *testing.T) {
+	added := func(profile string) string {
+		_, container := SecurityContexts(profile, []int32{5432})
+		return fmt.Sprint(container.Capabilities.Add)
+	}
+	if got := added(ProfileBaseline); got != "[CHOWN DAC_OVERRIDE FOWNER SETGID SETUID]" {
+		t.Errorf("baseline adds %s", got)
+	}
+	if got := added(ProfileRestricted); got != "[]" {
+		t.Errorf("restricted adds %s", got)
+	}
+}
+
+func TestProjectProfileReachesDeploymentsAndCronJobs(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ platform, project, app, want string }{
+		{"baseline", "", "", "hardened"},
+		{"baseline", "legacy", "", "open"},
+		{"baseline", "legacy", "baseline", "hardened"},
+		{"", "baseline", "", "hardened"},
+	} {
+		app, target := limitedApp("traefik", nil)
+		target.Config.Name = "dev"
+		app.Spec.SecurityProfile = tc.app
+		app.Spec.Cronjobs = []vestav1alpha1.CronjobConfig{{Name: "nightly", Schedule: "0 0 * * *", Command: "true"}}
+		project := &vestav1alpha1.VestaProject{}
+		project.Name, project.Namespace = app.Spec.Project, app.Namespace
+		project.Spec.SecurityProfile = tc.project
+		config := &vestav1alpha1.VestaConfig{}
+		config.Name = "vesta"
+		config.Spec.Security = &vestav1alpha1.SecurityConfig{Profile: tc.platform}
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(project, config).Build()
+		r := &VestaAppReconciler{Client: c, Scheme: c.Scheme(), ConfigResolver: NewConfigResolver(c)}
+		if err := r.ConfigResolver.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.reconcileDeployment(ctx, app, target, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.reconcileCronJobs(ctx, app, target, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		var d appsv1.Deployment
+		var cj batchv1.CronJob
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "shop-dev", Name: "web"}, &d); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "shop-dev", Name: "web-nightly"}, &cj); err != nil {
+			t.Fatal(err)
+		}
+		for kind, spec := range map[string]corev1.PodSpec{"deployment": d.Spec.Template.Spec, "cron job": cj.Spec.JobTemplate.Spec.Template.Spec} {
+			got := "open"
+			if spec.Containers[0].SecurityContext != nil {
+				got = "hardened"
+			}
+			if got != tc.want {
+				t.Errorf("%+v: %s is %s", tc, kind, got)
+			}
+		}
+	}
+}
+
+// A failed read must not restart pods under the platform's profile.
+func TestAnUnreadableProjectDoesNotChangeTheProfile(t *testing.T) {
+	app, target := limitedApp("traefik", nil)
+	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*vestav1alpha1.VestaProject); ok {
+				return fmt.Errorf("no answer")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	r := &VestaAppReconciler{Client: c, Scheme: c.Scheme(), ConfigResolver: NewConfigResolver(c)}
+	if err := r.reconcileDeployment(context.Background(), app, target, nil, nil); err == nil {
+		t.Error("went on without the project")
+	}
+	var list appsv1.DeploymentList
+	if err := c.List(context.Background(), &list); err != nil || len(list.Items) != 0 {
+		t.Errorf("%v, %d deployments", err, len(list.Items))
 	}
 }
 

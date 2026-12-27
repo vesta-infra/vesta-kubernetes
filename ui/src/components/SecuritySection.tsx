@@ -14,7 +14,7 @@ import { api, type SecurityPosture } from '../lib/api'
  * mean the whole feature gets switched on once, breaks something, and stays off forever.
  */
 
-const PROFILES = [
+export const PROFILES = [
   {
     value: 'legacy' as const,
     label: 'Legacy',
@@ -25,11 +25,11 @@ const PROFILES = [
   {
     value: 'baseline' as const,
     label: 'Baseline',
-    summary: 'No privilege escalation, no capabilities, default seccomp.',
+    summary: 'No privilege escalation, few capabilities, default seccomp.',
     detail:
       'The restrictions almost no image notices. Containers still run as whatever user they ' +
-      'were built to run as, and can still write to their own filesystem. Safe to turn on ' +
-      'across an instance.',
+      'were built to run as, can still write to their own filesystem, and keep what databases ' +
+      'need to start as root and switch to their own user. Safe to turn on across an instance.',
   },
   {
     value: 'restricted' as const,
@@ -152,7 +152,7 @@ export default function SecuritySection() {
             <p className="text-[11px] text-status-pending mb-2">
               Restricted forces every app to run as a non-root user with a read-only root
               filesystem. Images that were not built for that will fail to start as each app is
-              next reconciled. Individual apps can opt back out.
+              next reconciled. Individual projects and apps can opt back out.
             </p>
             <div className="flex items-center gap-2">
               <button

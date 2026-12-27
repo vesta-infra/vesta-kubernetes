@@ -369,13 +369,15 @@ spec:
                     type: object
                   profile:
                     description: |-
-                      Profile is the default pod hardening for every app that does not name its own.
+                      Profile is the default pod hardening for every app that does not name its own and
+                      whose project does not either.
 
                         "legacy" (the default) sets no security context, which is what every app running
                           today already has. Changing this default would alter the behaviour of running
                           workloads on upgrade, so it does not change.
-                        "baseline" forbids privilege escalation, drops all capabilities and applies the
-                          runtime's default seccomp filter. Safe to turn on across an instance.
+                        "baseline" forbids privilege escalation, drops every capability but the few an
+                          image needs to start as root and switch to its own user, and applies the runtime's
+                          default seccomp filter. Safe to turn on across an instance.
                         "restricted" adds a non-root user and a read-only root filesystem. Not safe to turn
                           on blindly -- images that write to their own filesystem will break -- so it is
                           best set per app.

@@ -6,6 +6,7 @@ import AddonsSection from '../components/AddonsSection'
 import ConfigSourcesSection from '../components/ConfigSourcesSection'
 import { CreateAppForm } from '../components/CreateAppForm'
 import CostSection from '../components/CostSection'
+import ProjectSecuritySection from '../components/ProjectSecuritySection'
 import QuotaSection from '../components/QuotaSection'
 import { useUserRole, useIsProjectOwner } from '../lib/useRole'
 import RevealableInput from '../components/RevealableInput'
@@ -244,6 +245,7 @@ export default function ProjectDetailPage() {
 
       <CostSection projectId={projectId!} />
 
+      <ProjectSecuritySection projectId={projectId!} project={project} />
       <QuotaSection projectId={projectId!} environments={(environments?.items || []).map((e: any) => e.name)} />
       <DependencyGraphSection projectId={projectId!} />
       <ProjectTransferSection projectId={projectId!} />

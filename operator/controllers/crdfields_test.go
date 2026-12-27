@@ -204,6 +204,7 @@ func TestSecurityProfileEnumsAcceptEveryProfile(t *testing.T) {
 		path []string
 	}{
 		{"kubernetes.getvesta.sh_vestaapps.yaml", []string{"spec", "securityProfile"}},
+		{"kubernetes.getvesta.sh_vestaprojects.yaml", []string{"spec", "securityProfile"}},
 		{"kubernetes.getvesta.sh_vestaconfigs.yaml", []string{"spec", "security", "profile"}},
 	} {
 		t.Run(strings.Join(tc.path, "."), func(t *testing.T) {

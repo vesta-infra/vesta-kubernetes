@@ -928,6 +928,14 @@ function AppSecurityProfile({ appId, app, role }: { appId: string; app: any; rol
     retry: false,
   })
 
+  const projectId = app?.spec?.project
+  const { data: project } = useQuery({
+    queryKey: ['project', projectId],
+    queryFn: () => api.getProject(projectId),
+    enabled: !!projectId,
+    retry: false,
+  })
+
   const update = useMutation({
     mutationFn: (profile: string) => api.updateApp(appId, { securityProfile: profile || null }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['app', appId] }),
@@ -935,10 +943,13 @@ function AppSecurityProfile({ appId, app, role }: { appId: string; app: any; rol
 
   const platform = posture?.profile ?? 'legacy'
   const own = app?.spec?.securityProfile ?? ''
-  const effective = own || platform
+  const ofProject = project?.spec?.securityProfile ?? ''
+  const inherited = ofProject || platform
+  const source = ofProject ? 'Project' : 'Platform'
+  const effective = own || inherited
 
-  // Nothing to say on an instance that has not been hardened.
-  if (platform === 'legacy' && !own) return null
+  // Nothing to say where nothing has been hardened.
+  if (platform === 'legacy' && !ofProject && !own) return null
 
   return (
     <InfoItem label="Security">
@@ -952,7 +963,7 @@ function AppSecurityProfile({ appId, app, role }: { appId: string; app: any; rol
             disabled={update.isPending}
             className="input-field text-xs py-1"
           >
-            <option value="">Platform default ({platform})</option>
+            <option value="">{source} default ({inherited})</option>
             <option value="legacy">Legacy — no hardening</option>
             <option value="baseline">Baseline</option>
             <option value="restricted">Restricted</option>
@@ -964,9 +975,9 @@ function AppSecurityProfile({ appId, app, role }: { appId: string; app: any; rol
             writable; anywhere else needs a volume.
           </p>
         )}
-        {own && own !== platform && (
+        {own && own !== inherited && (
           <p className="text-[11px] text-text-tertiary mt-0.5">
-            Overrides the platform default of {platform}.
+            Overrides the {source.toLowerCase()} default of {inherited}.
           </p>
         )}
       </div>

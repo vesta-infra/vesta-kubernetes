@@ -280,7 +280,8 @@ func TestActionsAreRefusedInEveryEnvironmentTheyReach(t *testing.T) {
 			t.Errorf("%s in dev: %d %s", method, w.Code, w.Body)
 		}
 	}
-	// The project's quota takes an owner, like the quota of one of its environments.
+	// The project's quota takes an owner, like the quota of one of its environments, and so
+	// does the security level its apps run under.
 	owner, ownerViewsProd, ownerMaintainsProd := user("owner", ""), user("ownerviews", "viewer"), user("ownermaintains", "maintainer")
 	for _, id := range []string{owner, ownerViewsProd, ownerMaintainsProd} {
 		if err := database.AddProjectMember(ctx, shop, id, "owner"); err != nil {
@@ -298,6 +299,12 @@ func TestActionsAreRefusedInEveryEnvironmentTheyReach(t *testing.T) {
 		project := getObj(t, h, k8s.VestaProjectGVR, shop)
 		if _, set, _ := unstructuredNestedMap(project, "spec", "quota"); set != (tc.code == 200) {
 			t.Errorf("%s: quota set = %v", tc.name, set)
+		}
+		h = cluster()
+		expect(t, send(h, tc.id, "developer", "PUT", "/p", `{"securityProfile":"legacy"}`), tc.code, strings.Replace(tc.text, "the quota", "the security level", 1))
+		spec, _, _ := unstructuredNestedMap(getObj(t, h, k8s.VestaProjectGVR, shop), "spec")
+		if _, set := spec["securityProfile"]; set != (tc.code == 200) {
+			t.Errorf("%s: security level set = %v", tc.name, set)
 		}
 	}
 	expect(t, send(cluster(), everywhere, "developer", "PUT", "/p", `{"quota":null,"displayName":"Shop"}`), 200, "")
