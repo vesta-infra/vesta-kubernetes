@@ -618,6 +618,11 @@ func (r *VestaAppReconciler) reconcileDeployment(ctx context.Context, app *vesta
 			// over the autoscaler.
 			if writeReplicas {
 				deploy.Spec.Replicas = &replicas
+			} else if deploy.Spec.Replicas != nil && *deploy.Spec.Replicas == 0 {
+				// Woken or started. Kubernetes turns an autoscaler off while its target is
+				// at zero, so nothing else would ever bring the app back.
+				floor := autoscaleFloor(target.Config.Autoscale)
+				deploy.Spec.Replicas = &floor
 			}
 
 			return nil
@@ -1943,15 +1948,20 @@ func (r *VestaAppReconciler) reconcileHTTPSRedirectMiddleware(ctx context.Contex
 	return nil
 }
 
+// autoscaleFloor is the fewest pods the autoscaler keeps.
+func autoscaleFloor(as *vestav1alpha1.AutoscaleConfig) int32 {
+	if as != nil && as.MinReplicas != nil && *as.MinReplicas > 0 {
+		return *as.MinReplicas
+	}
+	return 1
+}
+
 func (r *VestaAppReconciler) reconcileHPA(ctx context.Context, app *vestav1alpha1.VestaApp, target targetEnv) error {
 	as := target.Config.Autoscale
 	labels := r.labelsForApp(app)
 
 	// Ensure valid min/max replicas
-	minReplicas := int32(1)
-	if as.MinReplicas != nil && *as.MinReplicas > 0 {
-		minReplicas = *as.MinReplicas
-	}
+	minReplicas := autoscaleFloor(as)
 	maxReplicas := as.MaxReplicas
 	if maxReplicas < minReplicas {
 		maxReplicas = minReplicas

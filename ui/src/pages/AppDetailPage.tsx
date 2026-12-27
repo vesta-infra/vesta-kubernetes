@@ -67,6 +67,14 @@ export default function AppDetailPage() {
     queryKey: ['app', appId],
     queryFn: () => api.getApp(appId!),
     enabled: !!appId,
+    // Sleeping, waking, stopping and starting take a moment to show. Without this the page
+    // keeps saying what the app was before the button was pressed.
+    refetchInterval: (query) => {
+      const phase = query.state.data?.status?.phase
+      const wantsRest = ['sleeping', 'stopped'].includes(query.state.data?.spec?.desiredState)
+      const resting = phase === 'Sleeping' || phase === 'Stopped'
+      return phase && (wantsRest !== resting || phase === 'Deploying') ? 3000 : false
+    },
   })
 
   const { data: deployments } = useQuery({
