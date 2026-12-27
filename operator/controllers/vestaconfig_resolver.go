@@ -174,13 +174,15 @@ func builtinPodSize(name string) (corev1.ResourceList, corev1.ResourceList, bool
 	if !ok {
 		return nil, nil, false
 	}
-	return corev1.ResourceList{
+	requests := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(p.cpuReq),
 		corev1.ResourceMemory: resource.MustParse(p.memReq),
-	}, corev1.ResourceList{
+	}
+	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(p.cpuLim),
 		corev1.ResourceMemory: resource.MustParse(p.memLim),
-	}, true
+	}
+	return requests, limits, true
 }
 
 // GetHTTPSRedirect returns how HTTP should be redirected to HTTPS: "middleware" to stamp a
