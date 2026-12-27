@@ -126,6 +126,10 @@ func NewClient() (*Client, error) {
 		}
 	}
 
+	// Everything the UI asks for shares this. The default of five requests a second left
+	// pages waiting in line behind each other.
+	config.QPS, config.Burst = 30, 60
+
 	dyn, err := dynamic.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("cannot create dynamic client: %w", err)
@@ -140,7 +144,7 @@ func NewClient() (*Client, error) {
 }
 
 // Bulk returns a client for work that touches many objects at once, such as a backup. The
-// ordinary client allows five requests a second and shares that with everything the UI asks.
+// ordinary client allows fewer requests a second and shares them with everything the UI asks.
 func (c *Client) Bulk() *Client {
 	if c.Config == nil {
 		return c

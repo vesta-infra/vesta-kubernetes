@@ -302,6 +302,7 @@ func TestDetectFlavor(t *testing.T) {
 		"registry.internal:5000":           FlavorGenericV2,
 		"quay.io":                          FlavorGenericV2,
 		"swr.af-south-1.myhuaweicloud.com": FlavorSWR,
+
 		"https://swr.cn-north-4.myhuaweicloud.com": FlavorSWR,
 	} {
 		if got := DetectFlavor(registry); got != want {
