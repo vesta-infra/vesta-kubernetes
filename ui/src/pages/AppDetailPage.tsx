@@ -73,7 +73,10 @@ export default function AppDetailPage() {
       const phase = query.state.data?.status?.phase
       const wantsRest = ['sleeping', 'stopped'].includes(query.state.data?.spec?.desiredState)
       const resting = phase === 'Sleeping' || phase === 'Stopped'
-      return phase && (wantsRest !== resting || phase === 'Deploying') ? 3000 : false
+      if (phase && (wantsRest !== resting || phase === 'Deploying')) return 3000
+      // Something is wrong or not up yet. Keep looking, or the page still says so after the
+      // app has recovered.
+      return phase === 'Running' || resting ? false : 10000
     },
   })
 
