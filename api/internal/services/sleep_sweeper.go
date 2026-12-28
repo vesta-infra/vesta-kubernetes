@@ -143,38 +143,57 @@ func (s *SleepSweeper) considerApp(ctx context.Context, obj map[string]interface
 	s.lastReady[name] = ready
 	s.mu.Unlock()
 
-	for _, namespace := range namespacesFor(project, spec) {
-		probe := s.probe(ctx, promURL, namespace, name, policy.InactivityTimeout)
-
-		key := namespace + "/" + name
-		s.mu.Lock()
-		if probe.Observed && probe.Requests > 0 {
-			s.lastActive[key] = time.Now()
-		}
-		lastActive, seen := s.lastActive[key]
-		if !seen {
-			// First sight of this app. Start the clock now rather than treating "we have
-			// never looked" as "idle since the beginning of time", which would sleep every
-			// eligible app on the first sweep after a restart.
-			lastActive = time.Now()
-			s.lastActive[key] = lastActive
-		}
-		lastWoke := s.lastWoke[name]
-		s.mu.Unlock()
-
-		decision := ShouldSleep(policy, probe, time.Now(), lastActive, lastWoke, ready)
-		s.recordReason(ctx, name, decision)
-
-		if !decision.Sleep {
-			continue
-		}
-
-		if err := s.sleepApp(ctx, name); err != nil {
-			log.Printf("[sleep] could not sleep %s: %v", name, err)
-			continue
-		}
-		log.Printf("[sleep] scaled %s to zero: %s", name, decision.Reason)
+	// Sleeping takes the app down in every environment, so every one has to be idle. One
+	// quiet staging environment must not take a busy production one with it.
+	namespaces := namespacesFor(project, spec)
+	if len(namespaces) == 0 {
+		return
 	}
+	var verdict SleepDecision
+	for i, namespace := range namespaces {
+		decision := s.judge(ctx, policy, promURL, namespace, name, ready)
+		if len(namespaces) > 1 {
+			decision.Reason = strings.TrimPrefix(namespace, project+"-") + ": " + decision.Reason
+		}
+		// The first environment that has to stay up speaks for the app. The rest are still
+		// looked at, so that each one's idle clock keeps running.
+		if i == 0 || (verdict.Sleep && !decision.Sleep) {
+			verdict = decision
+		}
+	}
+	s.recordReason(ctx, name, verdict)
+
+	if !verdict.Sleep {
+		return
+	}
+	if err := s.sleepApp(ctx, name); err != nil {
+		log.Printf("[sleep] could not sleep %s: %v", name, err)
+		return
+	}
+	log.Printf("[sleep] scaled %s to zero: %s", name, verdict.Reason)
+}
+
+// judge decides whether an app is idle in one namespace.
+func (s *SleepSweeper) judge(ctx context.Context, policy SleepPolicy, promURL, namespace, name string, ready int32) SleepDecision {
+	probe := s.probe(ctx, promURL, namespace, name, policy.InactivityTimeout)
+
+	key := namespace + "/" + name
+	s.mu.Lock()
+	if probe.Observed && probe.Requests > 0 {
+		s.lastActive[key] = time.Now()
+	}
+	lastActive, seen := s.lastActive[key]
+	if !seen {
+		// First sight of this app. Start the clock now rather than treating "we have
+		// never looked" as "idle since the beginning of time", which would sleep every
+		// eligible app on the first sweep after a restart.
+		lastActive = time.Now()
+		s.lastActive[key] = lastActive
+	}
+	lastWoke := s.lastWoke[name]
+	s.mu.Unlock()
+
+	return ShouldSleep(policy, probe, time.Now(), lastActive, lastWoke, ready)
 }
 
 // probe asks Prometheus whether an app saw any requests.
@@ -258,6 +277,11 @@ func (s *SleepSweeper) NoteWoken(app string) {
 }
 
 func (s *SleepSweeper) prometheusURL(ctx context.Context) string {
+	// Read every time, so a new address takes effect without a restart.
+	if configured := s.K8s.ConfiguredPrometheusURL(ctx); configured != "" {
+		return configured
+	}
+
 	s.mu.Lock()
 	cached, checked := s.promURL, s.promChecked
 	s.mu.Unlock()

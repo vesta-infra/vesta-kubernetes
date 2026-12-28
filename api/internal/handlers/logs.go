@@ -470,13 +470,7 @@ func (h *Handler) GetPrometheusMetrics(c *gin.Context) {
 	}
 
 	// Resolve Prometheus URL: check VestaConfig first, then auto-discover
-	prometheusURL := ""
-	if cfg, err := h.K8s.GetClusterResource(c.Request.Context(), k8s.VestaConfigGVR, "vesta"); err == nil {
-		spec, _, _ := unstructuredNestedMap(cfg.Object, "spec")
-		if u, ok := spec["prometheusUrl"].(string); ok && u != "" {
-			prometheusURL = u
-		}
-	}
+	prometheusURL := h.K8s.ConfiguredPrometheusURL(c.Request.Context())
 	if prometheusURL == "" {
 		prometheusURL = h.K8s.DiscoverPrometheusURL(c.Request.Context())
 	}
@@ -580,13 +574,7 @@ func (h *Handler) GetPrometheusMetrics(c *gin.Context) {
 
 // GetPrometheusStatus returns whether Prometheus is available for this cluster.
 func (h *Handler) GetPrometheusStatus(c *gin.Context) {
-	prometheusURL := ""
-	if cfg, err := h.K8s.GetClusterResource(c.Request.Context(), k8s.VestaConfigGVR, "vesta"); err == nil {
-		spec, _, _ := unstructuredNestedMap(cfg.Object, "spec")
-		if u, ok := spec["prometheusUrl"].(string); ok && u != "" {
-			prometheusURL = u
-		}
-	}
+	prometheusURL := h.K8s.ConfiguredPrometheusURL(c.Request.Context())
 	if prometheusURL == "" {
 		prometheusURL = h.K8s.DiscoverPrometheusURL(c.Request.Context())
 	}
