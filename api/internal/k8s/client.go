@@ -465,6 +465,16 @@ type PrometheusQueryResult struct {
 	Results    []PrometheusResult `json:"result"`
 }
 
+// ConfiguredPrometheusURL is the address set under Settings, Platform, or "".
+func (c *Client) ConfiguredPrometheusURL(ctx context.Context) string {
+	cfg, err := c.GetClusterResource(ctx, VestaConfigGVR, "vesta")
+	if err != nil {
+		return ""
+	}
+	url, _, _ := unstructured.NestedString(cfg.Object, "spec", "prometheusUrl")
+	return url
+}
+
 // DiscoverPrometheusURL tries to find Prometheus in the cluster by checking
 // well-known service names. Returns empty string if not found.
 func (c *Client) DiscoverPrometheusURL(ctx context.Context) string {

@@ -172,11 +172,14 @@ func (h *Handler) DeployApp(c *gin.Context) {
 			Image:       targetImage,
 			TriggeredBy: triggeredBy,
 			TriggeredAt: now,
-			StatusURL:   fmt.Sprintf("/api/v1/apps/%s/deployments/%s", appId, deployId),
+			StatusURL:   deployStatusURL(appId, deployId, req.Environment, req.Tag),
 		})
 
-		h.auditLog(c, "deploy", "app", appId, appId, project, req.Environment,
-			map[string]interface{}{"image": targetImage, "tag": req.Tag, "reason": req.Reason})
+		details := map[string]interface{}{"image": targetImage, "tag": req.Tag, "reason": req.Reason}
+		if req.CommitSHA != "" {
+			details["commitSHA"] = req.CommitSHA
+		}
+		h.auditLog(c, "deploy", "app", appId, appId, project, req.Environment, details)
 
 	case "redeploy":
 		// Rolling restart of the deployment in the target namespace
@@ -213,7 +216,7 @@ func (h *Handler) DeployApp(c *gin.Context) {
 			Status:      "deploying",
 			TriggeredBy: triggeredBy,
 			TriggeredAt: now,
-			StatusURL:   fmt.Sprintf("/api/v1/apps/%s/deployments/%s", appId, deployId),
+			StatusURL:   deployStatusURL(appId, deployId, req.Environment, ""),
 		})
 
 		h.auditLog(c, "redeploy", "app", appId, appId, project, req.Environment, nil)
@@ -364,15 +367,16 @@ func (h *Handler) RollbackApp(c *gin.Context) {
 	})
 
 	now := models.NowRFC3339()
+	rollbackId := fmt.Sprintf("rollback-%s-%s-%d", appId, req.Environment, time.Now().Unix())
 	c.JSON(http.StatusAccepted, models.DeployResponse{
-		ID:          fmt.Sprintf("rollback-%s-%s-%d", appId, req.Environment, time.Now().Unix()),
+		ID:          rollbackId,
 		AppID:       appId,
 		Status:      "deploying",
 		Version:     req.Version,
 		Image:       targetImage,
 		TriggeredBy: c.GetString("userId"),
 		TriggeredAt: now,
-		StatusURL:   fmt.Sprintf("/api/v1/apps/%s/deployments/latest", appId),
+		StatusURL:   deployStatusURL(appId, rollbackId, req.Environment, rollbackTag),
 	})
 
 	h.auditLog(c, "rollback", "app", appId, appId, project, req.Environment,
