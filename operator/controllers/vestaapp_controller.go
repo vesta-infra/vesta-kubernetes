@@ -614,6 +614,8 @@ func (r *VestaAppReconciler) reconcileDeployment(ctx context.Context, app *vesta
 				Spec: podSpec,
 			}
 
+			setRolloutStrategy(&deploy.Spec, podSpec)
+
 			// resolveReplicas has already decided this: it says no when an HPA owns the
 			// field, and yes regardless while the app is at rest, where zero must win
 			// over the autoscaler.
@@ -1947,6 +1949,25 @@ func (r *VestaAppReconciler) reconcileHTTPSRedirectMiddleware(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+// setRolloutStrategy has the old pods stop before new ones start when they share a volume.
+//
+// By default the new pod starts first. On one volume that is two servers on the same data:
+// postgres runs both, each unaware of the other, and mongo refuses the second, so the rollout
+// never ends. It goes in the same update as the new pod template, so it already applies to
+// the rollout that introduces it.
+func setRolloutStrategy(deploy *appsv1.DeploymentSpec, pod corev1.PodSpec) {
+	for _, v := range pod.Volumes {
+		if v.PersistentVolumeClaim != nil {
+			deploy.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+			return
+		}
+	}
+	// The volume is gone: back to no downtime. Anything else is left as it is.
+	if deploy.Strategy.Type == appsv1.RecreateDeploymentStrategyType {
+		deploy.Strategy = appsv1.DeploymentStrategy{}
+	}
 }
 
 // autoscaleFloor is the fewest pods the autoscaler keeps.

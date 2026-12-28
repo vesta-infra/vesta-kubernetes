@@ -73,7 +73,10 @@ export default function AppDetailPage() {
       const phase = query.state.data?.status?.phase
       const wantsRest = ['sleeping', 'stopped'].includes(query.state.data?.spec?.desiredState)
       const resting = phase === 'Sleeping' || phase === 'Stopped'
-      return phase && (wantsRest !== resting || phase === 'Deploying') ? 3000 : false
+      if (phase && (wantsRest !== resting || phase === 'Deploying')) return 3000
+      // Something is wrong or not up yet. Keep looking, or the page still says so after the
+      // app has recovered.
+      return phase === 'Running' || resting ? false : 10000
     },
   })
 
@@ -93,6 +96,7 @@ export default function AppDetailPage() {
   const deployBtnRef = useRef<HTMLButtonElement>(null)
   const [confirmStop, setConfirmStop] = useState(false)
   const [confirmSleep, setConfirmSleep] = useState(false)
+  const [confirmRestart, setConfirmRestart] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleteText, setDeleteText] = useState('')
   const [secretEnv, setSecretEnv] = useState('')
@@ -293,6 +297,10 @@ export default function AppDetailPage() {
                 {startMutation.isPending ? 'Starting…' : 'Start'}
               </Button>
             )}
+            {/* Offered while failing too: that is when it is reached for. */}
+            {canMutate && selectedEnv && phase !== 'Sleeping' && phase !== 'Stopped' && (
+              <Button icon="restart" onClick={() => { restartMutation.reset(); setConfirmRestart(true) }}>Restart</Button>
+            )}
             {canMutate && appEnvironments.length > 0 && (
               <Button ref={deployBtnRef} variant="primary" icon="rocket" onClick={() => setDeployOpen(true)}>Deploy</Button>
             )}
@@ -309,9 +317,17 @@ export default function AppDetailPage() {
         </Notice>
       )}
 
-      {(stopMutation.isError || deleteMutation.isError || wakeMutation.isError || startMutation.isError || sleepMutation.isError || rollbackMutation.isError) && (
+      {(stopMutation.isError || deleteMutation.isError || wakeMutation.isError || startMutation.isError || sleepMutation.isError || restartMutation.isError || rollbackMutation.isError) && (
         <Notice tone="danger" title="That action failed">
-          {((stopMutation.error || deleteMutation.error || wakeMutation.error || startMutation.error || sleepMutation.error || rollbackMutation.error) as Error)?.message}
+          {((stopMutation.error || deleteMutation.error || wakeMutation.error || startMutation.error || sleepMutation.error || restartMutation.error || rollbackMutation.error) as Error)?.message}
+        </Notice>
+      )}
+
+      {restartMutation.isSuccess && (
+        <Notice tone="info" title={`Restarting ${app.name} in ${restartMutation.variables}`}>
+          {app.spec?.runtime?.volumes?.length > 0
+            ? 'The old pods stop before the new ones start, because this app has a volume.'
+            : 'New pods start before the old ones stop.'}
         </Notice>
       )}
 
@@ -345,6 +361,29 @@ export default function AppDetailPage() {
               ? 'It is set to wake on the next request to its domain. You can also wake it from this page.'
               : 'It stays down until you wake it from this page. To have visitors wake it, turn on “Wake on the next request” under Edit, Scale to zero.'}
           </p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={confirmRestart}
+        onClose={() => setConfirmRestart(false)}
+        title={`Restart ${app.name}?`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirmRestart(false)}>Cancel</Button>
+            <Button variant="primary" icon="restart" loading={restartMutation.isPending} onClick={() => restartMutation.mutate(selectedEnv, { onSettled: () => setConfirmRestart(false) })}>Restart</Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-body text-text-secondary">
+          <p>This replaces the pods of <span className="text-text-primary font-medium">{app.name}</span> in <span className="chip">{selectedEnv}</span> with new ones, on the same image and settings.</p>
+          {app.spec?.runtime?.volumes?.length > 0 && (
+            <Notice tone="warning" title="It will be down for a moment">
+              This app has a volume, so its old pods stop before the new ones start.
+            </Notice>
+          )}
+          {appEnvironments.length > 1 && <p className="text-meta text-text-tertiary">Other environments are not touched. Choose one with the Environment menu at the top.</p>}
         </div>
       </Dialog>
 
