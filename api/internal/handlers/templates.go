@@ -37,6 +37,11 @@ type extraPort struct {
 	Port int    `json:"port"`
 }
 
+// rabbitmqCommand is the image's own start, after closing its cookie file to everyone but the
+// owner. RabbitMQ refuses to start otherwise, and a volume that was ever mounted with an
+// fsGroup, as the restricted security level does, stays open to the group.
+const rabbitmqCommand = `f=/var/lib/rabbitmq/.erlang.cookie; if [ -f "$f" ]; then chmod 600 "$f"; fi; exec docker-entrypoint.sh rabbitmq-server`
+
 var builtinTemplates = []appTemplate{
 	{ID: "nginx", Name: "Nginx", Description: "High-performance web server and reverse proxy", Category: "web", Icon: "🌐", Image: "nginx", Tag: "alpine", Port: 80, HealthPath: "/"},
 	{ID: "node", Name: "Node.js", Description: "JavaScript runtime for server-side applications", Category: "runtime", Icon: "🟩", Image: "node", Tag: "20-alpine", Port: 3000},
@@ -47,7 +52,7 @@ var builtinTemplates = []appTemplate{
 	{ID: "valkey", Name: "Valkey", Description: "Open-source Redis-compatible in-memory data store", Category: "database", Icon: "🗝️", Image: "valkey/valkey", Tag: "8-alpine", Port: 6379, EnvVars: map[string]string{"VALKEY_PASSWORD": "changeme"}, DataPath: "/data", Command: "valkey-server --requirepass $VALKEY_PASSWORD"},
 	{ID: "mongo", Name: "MongoDB", Description: "Document-oriented NoSQL database", Category: "database", Icon: "🍃", Image: "mongo", Tag: "7", Port: 27017, EnvVars: map[string]string{"MONGO_INITDB_ROOT_USERNAME": "admin", "MONGO_INITDB_ROOT_PASSWORD": "changeme"}, DataPath: "/data/db"},
 	{ID: "mysql", Name: "MySQL", Description: "Popular open-source relational database", Category: "database", Icon: "🐬", Image: "mysql", Tag: "8", Port: 3306, EnvVars: map[string]string{"MYSQL_ROOT_PASSWORD": "changeme", "MYSQL_DATABASE": "app"}, DataPath: "/var/lib/mysql"},
-	{ID: "rabbitmq", Name: "RabbitMQ", Description: "Message broker with management UI", Category: "messaging", Icon: "🐰", Image: "rabbitmq", Tag: "3-management-alpine", Port: 5672, ExtraPorts: []extraPort{{Name: "management", Port: 15672}}, EnvVars: map[string]string{"RABBITMQ_DEFAULT_USER": "admin", "RABBITMQ_DEFAULT_PASS": "changeme"}, DataPath: "/var/lib/rabbitmq"},
+	{ID: "rabbitmq", Name: "RabbitMQ", Description: "Message broker with management UI", Category: "messaging", Icon: "🐰", Image: "rabbitmq", Tag: "3-management-alpine", Port: 5672, ExtraPorts: []extraPort{{Name: "management", Port: 15672}}, EnvVars: map[string]string{"RABBITMQ_DEFAULT_USER": "admin", "RABBITMQ_DEFAULT_PASS": "changeme"}, DataPath: "/var/lib/rabbitmq", Command: rabbitmqCommand},
 	{ID: "minio", Name: "MinIO", Description: "S3-compatible object storage", Category: "storage", Icon: "📦", Image: "minio/minio", Tag: "latest", Port: 9000, EnvVars: map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"}, DataPath: "/data", Command: "server /data"},
 	{ID: "kafka", Name: "Kafka", Description: "Distributed event streaming platform (KRaft mode)", Category: "messaging", Icon: "📨", Image: "apache/kafka", Tag: "latest", Port: 9092, ExtraPorts: []extraPort{{Name: "controller", Port: 9093}}, DataPath: "/tmp/kraft-combined-logs"},
 	{ID: registryTemplateID, Name: "Container Registry", Description: "Store the images your builds and CI push: host one here, or connect a registry you already use", Category: "registry", Icon: "🗃️", Image: "registry", Tag: "2", Port: 5000, HealthPath: "/", DataPath: "/var/lib/registry", Command: registryCommand, StorageSize: "20Gi"},

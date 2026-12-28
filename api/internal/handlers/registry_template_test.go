@@ -214,3 +214,18 @@ func TestOtherTemplatesAreUnchanged(t *testing.T) {
 		t.Errorf("volume size %v", got)
 	}
 }
+
+func TestRabbitMQTemplateClosesItsCookieFile(t *testing.T) {
+	api := &fakeAPI{}
+	if w := deployTemplate(t, api, "developer", "rabbitmq", `{"project":"shop","environments":["dev"]}`); w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	runtime := at(t, api.objects["vesta-system/vestaapps/rabbitmq"], "spec", "runtime").(map[string]interface{})
+	if runtime["command"] != rabbitmqCommand {
+		t.Errorf("command %v", runtime["command"])
+	}
+	// With arguments the command would not run in a shell.
+	if args, set := runtime["args"]; set {
+		t.Errorf("args %v", args)
+	}
+}
