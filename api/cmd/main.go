@@ -337,6 +337,8 @@ func main() {
 		auth.POST("/apps/:appId/deploy", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.DeployApp)
 		auth.POST("/apps/:appId/rollback", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.RollbackApp)
 		auth.GET("/apps/:appId/deployments", canDeploy, middleware.RequireScope("read"), h.ListDeployments)
+		// A token that may only deploy can still follow its own deploy.
+		auth.GET("/apps/:appId/deployments/:deployId", canDeploy, middleware.RequireScope("deploy", "write", "read"), h.GetDeployStatus)
 		auth.POST("/apps/:appId/restart", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.RestartApp)
 		auth.POST("/apps/:appId/scale", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.ScaleApp)
 		auth.POST("/apps/:appId/sleep", canDeploy, dv, middleware.RequireScope("deploy", "write"), h.SleepApp)

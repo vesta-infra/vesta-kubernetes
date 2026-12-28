@@ -71,6 +71,17 @@ type DeployResponse struct {
 	StatusURL   string `json:"statusUrl"`
 }
 
+// DeployStatusResponse says what became of a deploy. Status is deploying, running, failed,
+// superseded or stopped.
+type DeployStatusResponse struct {
+	ID          string `json:"id"`
+	AppID       string `json:"appId"`
+	Environment string `json:"environment"`
+	Status      string `json:"status"`
+	Reason      string `json:"reason,omitempty"`
+	Image       string `json:"image,omitempty"`
+}
+
 type ListResponse struct {
 	Items interface{} `json:"items"`
 	Total int         `json:"total"`

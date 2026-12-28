@@ -129,11 +129,7 @@ func (m *AppMonitor) workloads(ctx context.Context) ([]workload, error) {
 	}
 
 	byApp := map[string][]corev1.Pod{}
-	for _, p := range pods.Items {
-		// Pods on their way out, or finished, say nothing about the app as it is now.
-		if p.DeletionTimestamp != nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
-			continue
-		}
+	for _, p := range livePods(pods.Items) {
 		key := p.Namespace + "/" + p.Labels[appLabel]
 		byApp[key] = append(byApp[key], p)
 	}

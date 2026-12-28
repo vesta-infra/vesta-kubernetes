@@ -64,6 +64,7 @@ func TestARoleInOneEnvironmentLimitsWhatIsDoneThere(t *testing.T) {
 		r.Use(func(c *gin.Context) { c.Set("role", role); c.Set("userId", userID) })
 		deploy := middleware.RequireAccess(database, apps, rbac.ActionDeploy)
 		r.POST("/apps/:appId/deploy", deploy, h.DeployApp)
+		r.GET("/apps/:appId/deployments/:deployId", deploy, h.GetDeployStatus)
 		r.POST("/apps/:appId/rollback", deploy, h.RollbackApp)
 		r.POST("/apps/:appId/restart", deploy, h.RestartApp)
 		r.POST("/apps/:appId/scale", deploy, h.ScaleApp)
@@ -116,6 +117,14 @@ func TestARoleInOneEnvironmentLimitsWhatIsDoneThere(t *testing.T) {
 				t.Errorf("%s, %s: refused, and still changed the app", path, tc.name)
 			}
 		}
+	}
+
+	// Following a deploy takes the same role as making one.
+	for user, code := range map[string]int{viewsProd: 403, deploysProd: 200} {
+		h := newEnvHandler(t, releasedApp(t))
+		h.DB = database
+		h.K8s.Clientset = k8sfake.NewSimpleClientset()
+		expect(t, send(h, user, "developer", "GET", "deployments/d1?environment=prod&tag=p1", ""), code, "")
 	}
 
 	// Scale may leave the environment out when there is only one.

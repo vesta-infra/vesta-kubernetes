@@ -74,17 +74,20 @@ var apiKeyRouteScopes = map[route][]string{
 	{"DELETE", "/api/v1/teams/:teamId"}:     {"admin"},
 
 	// Operating an existing app: a deploy key may do these without write.
-	{"POST", "/api/v1/apps/:appId/deploy"}:                                        {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/rollback"}:                                      {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/restart"}:                                       {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/scale"}:                                         {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/sleep"}:                                         {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/wake"}:                                          {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/stop"}:                                          {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/start"}:                                         {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/cronjobs/:name/trigger"}:                        {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/builds"}:                                        {"deploy", "write"},
-	{"POST", "/api/v1/apps/:appId/builds/:buildId/cancel"}:                        {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/deploy"}:                 {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/rollback"}:               {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/restart"}:                {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/scale"}:                  {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/sleep"}:                  {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/wake"}:                   {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/stop"}:                   {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/start"}:                  {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/cronjobs/:name/trigger"}: {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/builds"}:                 {"deploy", "write"},
+	{"POST", "/api/v1/apps/:appId/builds/:buildId/cancel"}: {"deploy", "write"},
+	// So that a token which may only deploy can follow its own deploy.
+	{"GET", "/api/v1/apps/:appId/deployments/:deployId"}: {"deploy", "write", "read"},
+
 	{"POST", "/api/v1/projects/:projectId/scheduled-deployments"}:                 {"deploy", "write"},
 	{"DELETE", "/api/v1/projects/:projectId/scheduled-deployments/:deploymentId"}: {"deploy", "write"},
 }
